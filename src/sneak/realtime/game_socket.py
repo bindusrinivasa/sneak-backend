@@ -16,7 +16,7 @@ from sneak.config import Settings
 from sneak.game.geo import within_radius
 from sneak.game.lifecycle import end_game, load_game
 from sneak.game.modes.base import Position
-from sneak.models import GameStatus, LocationPing
+from sneak.models import GameStatus
 from sneak.realtime.manager import ConnectionManager, GameRoom
 from sneak.schemas import GameOut, LocationUpdate
 
@@ -115,28 +115,17 @@ async def _handle_location(
         await _error(manager, websocket, "rate_limited", "Location updates are too frequent")
         return
 
+    # Positions live only in memory; nothing is written to the database per update.
     position = Position(update.lat, update.lng, update.accuracy, datetime.now(UTC))
     room.positions[player_id] = position
 
-    async with websocket.app.state.sessionmaker() as session:
-        session.add(
-            LocationPing(
-                game_id=room.game_id,
-                player_id=player_id,
-                lat=position.lat,
-                lng=position.lng,
-                accuracy_m=position.accuracy_m,
-                recorded_at=position.recorded_at,
-            )
-        )
-        await session.commit()
+    events = room.mode.on_location(player_id, position, room.positions)
+    await manager.broadcast_location(room, player_id)
+    await manager.broadcast_events(room, events)
 
-        events = room.mode.on_location(player_id, position, room.positions)
-        await manager.broadcast_location(room, player_id)
-        await manager.broadcast_events(room, events)
-
-        result = room.mode.check_win(room.positions)
-        if result is not None:
+    result = room.mode.check_win(room.positions)
+    if result is not None:
+        async with websocket.app.state.sessionmaker() as session:
             game = await load_game(session, room.game_id)
             if game is not None and game.status == GameStatus.ACTIVE:
                 await end_game(session, game, manager, result)

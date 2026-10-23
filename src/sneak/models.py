@@ -1,15 +1,31 @@
 import enum
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, Enum, ForeignKey, Index, String, func
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import JSON, DateTime, Dialect, Enum, ForeignKey, String, TypeDecorator
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class UTCDateTime(TypeDecorator[datetime]):
+    """SQLite has no timezone support: store naive UTC, hand back aware UTC."""
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return value.astimezone(UTC).replace(tzinfo=None) if value is not None else None
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        return value.replace(tzinfo=UTC) if value is not None else None
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
 
 
 class GameStatus(enum.StrEnum):
@@ -32,7 +48,7 @@ class Player(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     display_name: Mapped[str] = mapped_column(String(32))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class Game(Base):
@@ -43,16 +59,15 @@ class Game(Base):
     host_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("players.id"))
     mode: Mapped[str] = mapped_column(String(32))
     status: Mapped[GameStatus] = mapped_column(
-        Enum(GameStatus, name="game_status", values_callable=_enum_values),
-        default=GameStatus.LOBBY,
+        Enum(GameStatus, values_callable=_enum_values), default=GameStatus.LOBBY
     )
     center_lat: Mapped[float]
     center_lng: Mapped[float]
     radius_m: Mapped[float]
-    settings: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     # Load explicitly via sneak.game.lifecycle.load_game; lazy loads don't work under asyncio.
     players: Mapped[list["GamePlayer"]] = relationship(back_populates="game", lazy="raise")
@@ -68,25 +83,9 @@ class GamePlayer(Base):
     role: Mapped[str | None] = mapped_column(String(32))
     team: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[PlayerStatus] = mapped_column(
-        Enum(PlayerStatus, name="player_status", values_callable=_enum_values),
-        default=PlayerStatus.ACTIVE,
+        Enum(PlayerStatus, values_callable=_enum_values), default=PlayerStatus.ACTIVE
     )
-    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    joined_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     game: Mapped[Game] = relationship(back_populates="players", lazy="raise")
     player: Mapped[Player] = relationship(lazy="raise")
-
-
-class LocationPing(Base):
-    __tablename__ = "location_pings"
-    __table_args__ = (Index("ix_location_pings_game_recorded", "game_id", "recorded_at"),)
-
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    game_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("games.id", ondelete="CASCADE"))
-    player_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("players.id"))
-    lat: Mapped[float]
-    lng: Mapped[float]
-    accuracy_m: Mapped[float | None]
-    recorded_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )

@@ -9,8 +9,11 @@ The only mode today is `free_roam` (everyone sees everyone, the host ends the ga
 
 ## Stack
 
-FastAPI · native WebSockets · SQLAlchemy 2 (async) + asyncpg · Alembic · PostgreSQL 16 ·
-PyJWT guest tokens · pytest · ruff · mypy
+FastAPI · native WebSockets · SQLAlchemy 2 (async) + SQLite (aiosqlite) · PyJWT guest tokens ·
+pytest · ruff · mypy
+
+Deliberately lightweight: one process, one SQLite file, no Docker. Live game state (connections,
+positions) lives in memory and is never written to the database.
 
 ## Setup
 
@@ -18,10 +21,7 @@ PyJWT guest tokens · pytest · ruff · mypy
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
 cp .env.example .env
-
-docker compose up -d          # Postgres on localhost:5433 (also creates sneak_test)
-alembic upgrade head
-uvicorn sneak.main:app --reload
+uvicorn sneak.main:app --reload   # creates sneak.db on first start
 ```
 
 Interactive API docs: http://localhost:8000/docs
@@ -29,7 +29,7 @@ Interactive API docs: http://localhost:8000/docs
 ## Checks
 
 ```sh
-pytest                        # DB tests skip if Postgres isn't running
+pytest                        # each test uses a throwaway SQLite file
 ruff check . && ruff format --check .
 mypy src
 ```
@@ -40,7 +40,7 @@ mypy src
 src/sneak/
   main.py                 create_app(): wires settings, DB engine, routers, ConnectionManager
   config.py               Settings from env / .env
-  models.py               Player, Game, GamePlayer, LocationPing
+  models.py               Player, Game, GamePlayer
   schemas.py              pydantic request/response models
   auth.py                 guest JWTs and the current_player dependency
   api/                    REST: /health, /players, /games
@@ -76,7 +76,8 @@ Connect to `/ws/games/{id}?token=<token>`. Every message is `{"type": ..., "data
 
 A location update is accepted only if the game is active, the point is inside the play area and
 the player hasn't sent one in the last `LOCATION_MIN_INTERVAL_S` seconds. Accepted updates are
-stored in `location_pings`, passed to the mode, and forwarded to players the mode lets see them.
+kept in memory, passed to the mode, and forwarded to players the mode lets see them. Sends to
+each phone run concurrently with a 2 s timeout, so one bad connection can't stall the rest.
 
 ### Adding a game mode
 
@@ -86,7 +87,11 @@ Subclass `GameMode` in `game/modes/`, override the hooks you need (`on_start`, `
 ## Known limitations
 
 - Live state (connections, latest positions, mode state) is in-process memory, so run a single
-  server instance. Scaling out needs Redis pub/sub or similar.
+  server instance, and a restart forgets positions. Scaling out needs Postgres + Redis pub/sub.
+- No location history is stored, so there's no post-game replay.
+- Tables are created on startup and there are no migrations. Once there's data worth keeping,
+  add Alembic before changing the schema (until then, deleting `sneak.db` is fine).
+- Rooms for games that are started but never ended stay in memory until restart.
 - Guest accounts only; no real sign-in.
 - No timer/tick loop yet, so modes can't react to the passage of time.
 

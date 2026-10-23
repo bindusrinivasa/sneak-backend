@@ -59,7 +59,7 @@ async def create_game(
 ) -> GameOut:
     if body.mode not in MODES:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unknown mode; choose one of {sorted(MODES)}"
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"Unknown mode; choose one of {sorted(MODES)}"
         )
     game = Game(
         join_code=await _new_join_code(session),

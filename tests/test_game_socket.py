@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from typing import Any
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -121,3 +122,15 @@ def test_lobby_and_lifecycle_events_are_pushed(client: TestClient) -> None:
         ended = ws.receive_json()
         assert ended["type"] == "game.ended"
         assert ended["data"]["game"]["status"] == "finished"
+
+
+def test_ended_game_with_no_connections_frees_its_room(client: TestClient) -> None:
+    game, host, _ = setup_game(client)
+    client.post(f"/games/{game['id']}/start", headers=host.headers)
+    with socket(client, game, host) as ws:
+        ws.receive_json()
+    manager = client.app.state.manager  # type: ignore[attr-defined]
+    assert manager.get(UUID(game["id"])) is not None  # active rooms outlive disconnects
+
+    client.post(f"/games/{game['id']}/end", headers=host.headers)
+    assert manager.get(UUID(game["id"])) is None

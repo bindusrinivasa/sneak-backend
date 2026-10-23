@@ -24,20 +24,17 @@ async def load_game(session: AsyncSession, game_id: UUID) -> Game | None:
 
 
 async def start_game(session: AsyncSession, game: Game, manager: ConnectionManager) -> Game:
+    """Start a game loaded with `load_game`."""
     game.status = GameStatus.ACTIVE
     game.started_at = datetime.now(UTC)
     await session.commit()
-    loaded = await load_game(session, game.id)
-    assert loaded is not None
 
-    room = manager.room_for(loaded)
+    room = manager.room_for(game)
     room.status = GameStatus.ACTIVE
-    events = room.mode.on_start([gp.player_id for gp in loaded.players])
-    await manager.broadcast(
-        room, "game.started", GameOut.from_model(loaded).model_dump(mode="json")
-    )
+    events = room.mode.on_start([gp.player_id for gp in game.players])
+    await manager.broadcast(room, "game.started", GameOut.from_model(game).model_dump(mode="json"))
     await manager.broadcast_events(room, events)
-    return loaded
+    return game
 
 
 async def end_game(
@@ -46,15 +43,16 @@ async def end_game(
     manager: ConnectionManager,
     result: dict[str, Any] | None = None,
 ) -> Game:
+    """End a game loaded with `load_game`."""
     game.status = GameStatus.FINISHED
     game.ended_at = datetime.now(UTC)
     await session.commit()
-    loaded = await load_game(session, game.id)
-    assert loaded is not None
 
     room = manager.get(game.id)
     if room is not None:
         room.status = GameStatus.FINISHED
-        payload = GameOut.from_model(loaded).model_dump(mode="json")
+        payload = GameOut.from_model(game).model_dump(mode="json")
         await manager.broadcast(room, "game.ended", {"game": payload, "result": result})
-    return loaded
+        if not room.connections:
+            manager.discard(game.id)
+    return game

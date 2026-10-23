@@ -10,8 +10,7 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "sqlalchemy[asyncio]>=2.0.30",
-    "asyncpg>=0.30",
-    "alembic>=1.13",
+    "aiosqlite>=0.20",
     "pyjwt>=2.8",
 ]
 
@@ -40,10 +39,6 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
-
-[tool.ruff.lint.isort]
-# The local alembic/ migrations folder would otherwise make ruff treat the package as first-party.
-known-third-party = ["alembic"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]

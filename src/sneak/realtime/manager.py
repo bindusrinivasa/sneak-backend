@@ -4,6 +4,7 @@ State here is per-process: running more than one server instance will need a sha
 broker (e.g. Redis pub/sub) for broadcasts and a shared store for live positions.
 """
 
+import asyncio
 import logging
 import time
 from collections.abc import Iterable
@@ -18,6 +19,9 @@ from sneak.game.registry import get_mode
 from sneak.models import Game, GameStatus
 
 logger = logging.getLogger(__name__)
+
+# A phone on a bad connection shouldn't hold up messages to everyone else.
+SEND_TIMEOUT_S = 2.0
 
 
 @dataclass
@@ -66,7 +70,10 @@ class ConnectionManager:
             del room.connections[player_id]
         # Active games keep their room so mode state and positions survive everyone dropping.
         if not room.connections and room.status != GameStatus.ACTIVE:
-            self._rooms.pop(room.game_id, None)
+            self.discard(room.game_id)
+
+    def discard(self, game_id: UUID) -> None:
+        self._rooms.pop(game_id, None)
 
     def allow_update(self, room: GameRoom, player_id: UUID, min_interval_s: float) -> bool:
         now = time.monotonic()
@@ -78,9 +85,10 @@ class ConnectionManager:
 
     async def send(self, websocket: WebSocket, type_: str, data: dict[str, Any]) -> None:
         try:
-            await websocket.send_json({"type": type_, "data": data})
+            async with asyncio.timeout(SEND_TIMEOUT_S):
+                await websocket.send_json({"type": type_, "data": data})
         except Exception:
-            logger.debug("dropping message to closed websocket", exc_info=True)
+            logger.debug("dropping message to slow or closed websocket", exc_info=True)
 
     async def broadcast(
         self,
@@ -90,10 +98,8 @@ class ConnectionManager:
         recipients: Iterable[UUID] | None = None,
     ) -> None:
         targets = room.connections.keys() if recipients is None else recipients
-        for player_id in list(targets):
-            websocket = room.connections.get(player_id)
-            if websocket is not None:
-                await self.send(websocket, type_, data)
+        sockets = [ws for pid in list(targets) if (ws := room.connections.get(pid)) is not None]
+        await asyncio.gather(*(self.send(ws, type_, data) for ws in sockets))
 
     async def broadcast_location(self, room: GameRoom, player_id: UUID) -> None:
         position = room.positions[player_id]

@@ -1,63 +1,27 @@
-import asyncio
-import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from sneak.config import Settings
 from sneak.main import create_app
-from sneak.models import Base
-
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL", "postgresql+asyncpg://sneak:sneak@localhost:5433/sneak_test"
-)
 
 # A play area around Union Square, San Francisco.
 CENTER = {"center_lat": 37.7880, "center_lng": -122.4075, "radius_m": 2000}
 
 
-async def _reset_schema() -> None:
-    engine = create_async_engine(TEST_DATABASE_URL)
-    try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-            await conn.run_sync(Base.metadata.create_all)
-    finally:
-        await engine.dispose()
-
-
-async def _truncate() -> None:
-    engine = create_async_engine(TEST_DATABASE_URL)
-    try:
-        async with engine.begin() as conn:
-            tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-            await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
-    finally:
-        await engine.dispose()
-
-
-@pytest.fixture(scope="session")
-def database() -> None:
-    try:
-        asyncio.run(_reset_schema())
-    except OSError as exc:
-        pytest.skip(f"test database unavailable ({exc}); run `docker compose up -d`")
-
-
 @pytest.fixture
-def make_client(database: None) -> Iterator[Callable[..., TestClient]]:
-    asyncio.run(_truncate())
+def make_client(tmp_path: Path) -> Iterator[Callable[..., TestClient]]:
+    """Each test gets a fresh SQLite file; the app creates its tables on startup."""
     clients: list[TestClient] = []
 
     def factory(**overrides: Any) -> TestClient:
         settings = Settings(
-            database_url=TEST_DATABASE_URL,
-            jwt_secret="test-secret",
+            database_url=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
+            jwt_secret="test-secret-that-is-at-least-32-bytes",
             **{"location_min_interval_s": 0.0, **overrides},
         )
         client = TestClient(create_app(settings))

@@ -6,8 +6,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "postgresql+asyncpg://sneak:sneak@localhost:5433/sneak"
-    jwt_secret: str = "dev-secret-change-me"
+    database_url: str = "sqlite+aiosqlite:///./sneak.db"
+    jwt_secret: str = "dev-only-secret-change-me-in-production"  # HS256 needs >= 32 bytes
     jwt_ttl_hours: int = 24 * 30
     location_min_interval_s: float = 1.0
 
