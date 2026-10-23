@@ -1,0 +1,53 @@
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, ClassVar
+from uuid import UUID
+
+
+@dataclass(frozen=True)
+class Position:
+    lat: float
+    lng: float
+    accuracy_m: float | None
+    recorded_at: datetime
+
+
+@dataclass(frozen=True)
+class ModeEvent:
+    """A mode-specific event, sent to clients as a `game.event` message."""
+
+    kind: str
+    data: dict[str, Any]
+    # None means every connected player receives it.
+    recipients: frozenset[UUID] | None = None
+
+
+class GameMode:
+    """Rules for one kind of game. One instance lives per running game.
+
+    Subclasses override the hooks they need; the defaults describe a game with no rules.
+    """
+
+    name: ClassVar[str]
+
+    def __init__(self, game_id: UUID, settings: Mapping[str, Any]) -> None:
+        self.game_id = game_id
+        self.settings = settings
+
+    def on_start(self, player_ids: Sequence[UUID]) -> list[ModeEvent]:
+        return []
+
+    def on_location(
+        self, player_id: UUID, position: Position, positions: Mapping[UUID, Position]
+    ) -> list[ModeEvent]:
+        """Called after a valid location update has been recorded in `positions`."""
+        return []
+
+    def visible_to(self, viewer_id: UUID, subject_id: UUID) -> bool:
+        """Whether `viewer_id` may see `subject_id`'s live position."""
+        return True
+
+    def check_win(self, positions: Mapping[UUID, Position]) -> dict[str, Any] | None:
+        """Return a result payload to end the game, or None to keep playing."""
+        return None

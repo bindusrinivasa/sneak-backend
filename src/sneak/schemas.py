@@ -1,0 +1,87 @@
+from datetime import datetime
+from typing import Any, Self
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from sneak.models import Game, GameStatus, PlayerStatus
+
+
+class PlayerCreate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=32)
+
+
+class PlayerOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    display_name: str
+
+
+class PlayerWithToken(BaseModel):
+    player: PlayerOut
+    token: str
+
+
+class PlayArea(BaseModel):
+    center_lat: float = Field(ge=-90, le=90)
+    center_lng: float = Field(ge=-180, le=180)
+    radius_m: float = Field(gt=0, le=50_000)
+
+
+class GameCreate(BaseModel):
+    mode: str = "free_roam"
+    play_area: PlayArea
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class GameJoin(BaseModel):
+    join_code: str = Field(min_length=6, max_length=6)
+
+
+class GamePlayerOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    player: PlayerOut
+    role: str | None
+    team: str | None
+    status: PlayerStatus
+    joined_at: datetime
+
+
+class GameOut(BaseModel):
+    id: UUID
+    join_code: str
+    host_id: UUID
+    mode: str
+    status: GameStatus
+    play_area: PlayArea
+    settings: dict[str, Any]
+    created_at: datetime
+    started_at: datetime | None
+    ended_at: datetime | None
+    players: list[GamePlayerOut]
+
+    @classmethod
+    def from_model(cls, game: Game) -> Self:
+        return cls(
+            id=game.id,
+            join_code=game.join_code,
+            host_id=game.host_id,
+            mode=game.mode,
+            status=game.status,
+            play_area=PlayArea(
+                center_lat=game.center_lat, center_lng=game.center_lng, radius_m=game.radius_m
+            ),
+            settings=game.settings,
+            created_at=game.created_at,
+            started_at=game.started_at,
+            ended_at=game.ended_at,
+            players=[GamePlayerOut.model_validate(gp) for gp in game.players],
+        )
+
+
+class LocationUpdate(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    accuracy: float | None = Field(default=None, ge=0)
