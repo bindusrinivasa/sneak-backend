@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from sneak.api import games, health, players
 from sneak.config import Settings, get_settings
@@ -26,6 +27,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Sneak", lifespan=lifespan)
     app.state.settings = settings
     app.state.manager = ConnectionManager()
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     app.include_router(health.router)
     app.include_router(players.router)

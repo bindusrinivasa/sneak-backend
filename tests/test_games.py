@@ -7,6 +7,14 @@ def test_health(client: TestClient) -> None:
     assert client.get("/health").json() == {"status": "ok"}
 
 
+def test_cors_allows_test_page_origin(client: TestClient) -> None:
+    preflight = {"Access-Control-Request-Method": "POST"}
+    allowed = client.options("/players", headers={"Origin": "http://localhost:5173", **preflight})
+    assert allowed.headers["access-control-allow-origin"] == "http://localhost:5173"
+    other = client.options("/players", headers={"Origin": "https://evil.example", **preflight})
+    assert "access-control-allow-origin" not in other.headers
+
+
 def test_create_player_and_me(client: TestClient) -> None:
     player = new_player(client, "Ada")
     response = client.get("/players/me", headers=player.headers)
