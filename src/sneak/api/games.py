@@ -132,6 +132,7 @@ async def get_game(
 @router.post("/{game_id}/start")
 async def start(
     game_id: UUID,
+    request: Request,
     player: Player = Depends(current_player),
     session: AsyncSession = Depends(get_session),
     manager: ConnectionManager = Depends(get_manager),
@@ -145,7 +146,8 @@ async def start(
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"{mode.title} needs at least {mode.min_players} players"
         )
-    return GameOut.from_model(await start_game(session, game, manager))
+    sessionmaker = request.app.state.sessionmaker
+    return GameOut.from_model(await start_game(session, game, manager, sessionmaker))
 
 
 @router.post("/{game_id}/end")

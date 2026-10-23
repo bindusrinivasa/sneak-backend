@@ -72,6 +72,14 @@ class GameMode:
         """Return a result payload to end the game, or None to keep playing."""
         return None
 
+    def time_limit_s(self) -> float | None:
+        """Seconds after the start at which the game ends by itself, or None for no limit."""
+        return None
+
+    def on_time_up(self) -> dict[str, Any] | None:
+        """The result payload when the time limit runs out."""
+        return None
+
     def snapshot(self) -> dict[str, Any]:
         """Mode state (JSON-ready) sent to players when they connect."""
         return {}

@@ -35,6 +35,8 @@ class GameRoom:
     connections: dict[UUID, WebSocket] = field(default_factory=dict)
     positions: dict[UUID, Position] = field(default_factory=dict)
     last_update_at: dict[UUID, float] = field(default_factory=dict)
+    # Ends the game when the mode's time limit runs out.
+    timer: asyncio.Task[None] | None = None
 
 
 class ConnectionManager:
@@ -77,7 +79,9 @@ class ConnectionManager:
             self.discard(room.game_id)
 
     def discard(self, game_id: UUID) -> None:
-        self._rooms.pop(game_id, None)
+        room = self._rooms.pop(game_id, None)
+        if room is not None and room.timer is not None:
+            room.timer.cancel()
 
     def allow_update(self, room: GameRoom, player_id: UUID, min_interval_s: float) -> bool:
         now = time.monotonic()

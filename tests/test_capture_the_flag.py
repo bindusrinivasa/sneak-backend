@@ -142,7 +142,7 @@ def test_settings_are_validated() -> None:
 
 def test_modes_endpoint(client: TestClient) -> None:
     modes = {m["name"]: m for m in client.get("/modes").json()}
-    assert set(modes) == {"free_roam", "capture_the_flag"}
+    assert set(modes) == {"free_roam", "capture_the_flag", "zombie"}
     assert modes["capture_the_flag"]["min_players"] == 2
     assert modes["capture_the_flag"]["default_settings"]["points_to_win"] == 3
 
