@@ -59,6 +59,7 @@ async def game_socket(websocket: WebSocket, game_id: UUID, token: str = Query())
             {
                 "game": GameOut.from_model(game).model_dump(mode="json"),
                 "positions": manager.visible_positions(room, player_id),
+                "mode_state": room.mode.snapshot(),
             },
         )
         while True:

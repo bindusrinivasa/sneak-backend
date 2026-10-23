@@ -14,6 +14,15 @@ class Position:
 
 
 @dataclass(frozen=True)
+class Area:
+    """The circular play area of a game."""
+
+    center_lat: float
+    center_lng: float
+    radius_m: float
+
+
+@dataclass(frozen=True)
 class ModeEvent:
     """A mode-specific event, sent to clients as a `game.event` message."""
 
@@ -30,10 +39,21 @@ class GameMode:
     """
 
     name: ClassVar[str]
+    title: ClassVar[str]
+    description: ClassVar[str]
+    min_players: ClassVar[int] = 1
 
-    def __init__(self, game_id: UUID, settings: Mapping[str, Any]) -> None:
+    def __init__(self, game_id: UUID, area: Area, settings: Mapping[str, Any]) -> None:
         self.game_id = game_id
+        self.area = area
         self.settings = settings
+        # Filled in by on_start if the mode has teams; saved onto each GamePlayer.
+        self.teams: dict[UUID, str] = {}
+
+    @classmethod
+    def validate_settings(cls, settings: Mapping[str, Any]) -> dict[str, Any]:
+        """Check host-supplied settings and fill in defaults. Raise pydantic.ValidationError."""
+        return dict(settings)
 
     def on_start(self, player_ids: Sequence[UUID]) -> list[ModeEvent]:
         return []
@@ -51,3 +71,7 @@ class GameMode:
     def check_win(self, positions: Mapping[UUID, Position]) -> dict[str, Any] | None:
         """Return a result payload to end the game, or None to keep playing."""
         return None
+
+    def snapshot(self) -> dict[str, Any]:
+        """Mode state (JSON-ready) sent to players when they connect."""
+        return {}

@@ -14,7 +14,7 @@ from uuid import UUID
 
 from fastapi import WebSocket
 
-from sneak.game.modes.base import GameMode, ModeEvent, Position
+from sneak.game.modes.base import Area, GameMode, ModeEvent, Position
 from sneak.game.registry import get_mode
 from sneak.models import Game, GameStatus
 
@@ -49,7 +49,11 @@ class ConnectionManager:
         if room is None:
             room = GameRoom(
                 game_id=game.id,
-                mode=get_mode(game.mode)(game.id, game.settings),
+                mode=get_mode(game.mode)(
+                    game.id,
+                    Area(game.center_lat, game.center_lng, game.radius_m),
+                    game.settings,
+                ),
                 status=game.status,
                 center_lat=game.center_lat,
                 center_lng=game.center_lng,

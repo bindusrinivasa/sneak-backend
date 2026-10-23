@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from sneak.api import games, health, players
+from sneak.api import games, health, modes, players
 from sneak.config import Settings, get_settings
 from sneak.db import make_engine, make_sessionmaker
 from sneak.models import Base
@@ -37,6 +37,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(players.router)
     app.include_router(games.router)
+    app.include_router(modes.router)
     app.include_router(game_socket.router)
     return app
 

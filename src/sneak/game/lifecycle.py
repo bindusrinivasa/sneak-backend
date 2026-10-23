@@ -25,13 +25,15 @@ async def load_game(session: AsyncSession, game_id: UUID) -> Game | None:
 
 async def start_game(session: AsyncSession, game: Game, manager: ConnectionManager) -> Game:
     """Start a game loaded with `load_game`."""
+    room = manager.room_for(game)
+    events = room.mode.on_start([gp.player_id for gp in game.players])
+    for gp in game.players:
+        gp.team = room.mode.teams.get(gp.player_id)
     game.status = GameStatus.ACTIVE
     game.started_at = datetime.now(UTC)
     await session.commit()
 
-    room = manager.room_for(game)
     room.status = GameStatus.ACTIVE
-    events = room.mode.on_start([gp.player_id for gp in game.players])
     await manager.broadcast(room, "game.started", GameOut.from_model(game).model_dump(mode="json"))
     await manager.broadcast_events(room, events)
     return game

@@ -81,6 +81,14 @@ class GameOut(BaseModel):
         )
 
 
+class ModeOut(BaseModel):
+    name: str
+    title: str
+    description: str
+    min_players: int
+    default_settings: dict[str, Any]
+
+
 class LocationUpdate(BaseModel):
     lat: float = Field(ge=-90, le=90)
     lng: float = Field(ge=-180, le=180)

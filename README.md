@@ -4,8 +4,14 @@ Backend for **Sneak**, a multiplayer running game played across a real city. Pla
 with a short code, then stream their GPS position to the server, which applies the game's rules
 and pushes positions and events back out in real time.
 
-The gameplay rules aren't settled yet, so rules live behind a pluggable `GameMode` interface.
-The only mode today is `free_roam` (everyone sees everyone, the host ends the game).
+Rules live behind a pluggable `GameMode` interface. Current modes (`GET /modes` lists them):
+
+- `free_roam`: no rules; everyone sees everyone and the host ends the game.
+- `capture_the_flag`: two teams (assigned randomly at start, 2+ players). The play area is split
+  down the middle (red west, blue east) with a flag base in each half. Get within
+  `capture_radius_m` (25) of the enemy flag to grab it, and carry it back to your base to score.
+  An enemy within `tag_radius_m` (20) of you on *your* half is tagged: they drop the flag and must
+  touch their own base to rejoin. First to `points_to_win` (3) wins. All three are game settings.
 
 ## Stack
 
@@ -47,7 +53,7 @@ src/sneak/
   realtime/manager.py     live rooms: connections, last positions, rate limits, broadcasts
   realtime/game_socket.py WebSocket endpoint /ws/games/{id}?token=...
   game/lifecycle.py       start/end transitions shared by REST and the socket
-  game/modes/             GameMode base class + free_roam
+  game/modes/             GameMode base class, free_roam, capture_the_flag
   game/geo.py             haversine distance, play-area check
 ```
 
@@ -58,7 +64,8 @@ src/sneak/
 | GET | `/health` | Checks DB connectivity |
 | POST | `/players` | `{display_name}` → `{player, token}` (guest account) |
 | GET | `/players/me` | |
-| POST | `/games` | `{mode, play_area: {center_lat, center_lng, radius_m}, settings}`; caller becomes host |
+| GET | `/modes` | Game modes with descriptions and default settings |
+| POST | `/games` | `{mode, play_area: {center_lat, center_lng, radius_m}, settings}`; settings are validated by the mode; caller becomes host |
 | POST | `/games/join` | `{join_code}`; only while in the lobby |
 | GET | `/games/{id}` | Members only |
 | POST | `/games/{id}/start` | Host only |
@@ -71,7 +78,7 @@ Authenticated routes take `Authorization: Bearer <token>`.
 Connect to `/ws/games/{id}?token=<token>`. Every message is `{"type": ..., "data": {...}}`.
 
 - Client → server: `location.update` `{lat, lng, accuracy?}`
-- Server → client: `game.state` (on connect), `player.joined`, `player.location`,
+- Server → client: `game.state` (on connect; includes `mode_state`, e.g. teams/flags/score), `player.joined`, `player.location`,
   `game.started`, `game.ended`, `game.event` (mode-specific), `error` `{code, message}`
 
 A location update is accepted only if the game is active, the point is inside the play area and
@@ -81,8 +88,10 @@ each phone run concurrently with a 2 s timeout, so one bad connection can't stal
 
 ### Adding a game mode
 
-Subclass `GameMode` in `game/modes/`, override the hooks you need (`on_start`, `on_location`,
-`visible_to`, `check_win`), and register it in `game/registry.py`.
+Subclass `GameMode` in `game/modes/`, override the hooks you need (`validate_settings`,
+`on_start`, `on_location`, `visible_to`, `check_win`, `snapshot`), and register it in
+`game/registry.py`. Set `self.teams` in `on_start` to have teams saved on each player.
+`game/modes/capture_the_flag.py` is a complete example.
 
 ## Known limitations
 
@@ -92,6 +101,7 @@ Subclass `GameMode` in `game/modes/`, override the hooks you need (`on_start`, `
 - Tables are created on startup and there are no migrations. Once there's data worth keeping,
   add Alembic before changing the schema (until then, deleting `sneak.db` is fine).
 - Rooms for games that are started but never ended stay in memory until restart.
+- A server restart mid-game loses mode state (e.g. capture-the-flag score and flag carriers).
 - Guest accounts only; no real sign-in.
 - No timer/tick loop yet, so modes can't react to the passage of time.
 

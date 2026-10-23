@@ -2,13 +2,14 @@ import secrets
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sneak.auth import current_player
 from sneak.db import get_session
 from sneak.game.lifecycle import end_game, load_game, start_game
-from sneak.game.registry import MODES
+from sneak.game.registry import MODES, get_mode
 from sneak.models import Game, GamePlayer, GameStatus, Player
 from sneak.realtime.manager import ConnectionManager
 from sneak.schemas import GameCreate, GameJoin, GameOut, PlayerOut
@@ -57,10 +58,18 @@ async def create_game(
     player: Player = Depends(current_player),
     session: AsyncSession = Depends(get_session),
 ) -> GameOut:
-    if body.mode not in MODES:
+    mode = MODES.get(body.mode)
+    if mode is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"Unknown mode; choose one of {sorted(MODES)}"
         )
+    try:
+        settings = mode.validate_settings(body.settings)
+    except ValidationError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            exc.errors(include_url=False, include_context=False, include_input=False),
+        ) from None
     game = Game(
         join_code=await _new_join_code(session),
         host_id=player.id,
@@ -69,7 +78,7 @@ async def create_game(
         center_lat=body.play_area.center_lat,
         center_lng=body.play_area.center_lng,
         radius_m=body.play_area.radius_m,
-        settings=body.settings,
+        settings=settings,
     )
     session.add(game)
     await session.flush()
@@ -131,6 +140,11 @@ async def start(
     _require_host(game, player)
     if game.status != GameStatus.LOBBY:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Game is {game.status.value}")
+    mode = get_mode(game.mode)
+    if len(game.players) < mode.min_players:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"{mode.title} needs at least {mode.min_players} players"
+        )
     return GameOut.from_model(await start_game(session, game, manager))
 
 
