@@ -2,6 +2,7 @@
 
 - At the start one random player is patient zero; everyone else is a survivor.
 - A survivor within `tag_radius_m` of a zombie is infected and becomes a zombie too.
+- A survivor who stays outside the play area past the grace period is infected too.
 - Zombies win if everyone is infected before the buzzer; whoever is still a survivor when
   `time_limit_s` runs out wins.
 """
@@ -75,6 +76,11 @@ class Zombie(GameMode):
                 break
         return events
 
+    def on_out_of_bounds(self, player_id: UUID) -> list[ModeEvent]:
+        if self.teams.get(player_id) != SURVIVORS:
+            return []
+        return [self._infect(player_id, by=None)]
+
     def check_win(self, positions: Mapping[UUID, Position]) -> dict[str, Any] | None:
         if self.teams and not self.survivors():
             return self._result(ZOMBIES)
@@ -97,8 +103,13 @@ class Zombie(GameMode):
     def _in_reach(self, a: Position, b: Position) -> bool:
         return haversine_m(a.lat, a.lng, b.lat, b.lng) <= self.config.tag_radius_m
 
-    def _infect(self, player_id: UUID, by: UUID) -> ModeEvent:
+    def _infect(self, player_id: UUID, by: UUID | None) -> ModeEvent:
+        """Turn `player_id`. `by` is the zombie who tagged them, or None for leaving the area."""
         self.teams[player_id] = ZOMBIES
+        if by is None:
+            return self._event(
+                "player_infected", player_id=player_id, by=None, reason="out_of_bounds"
+            )
         self.tag_counts[by] = self.tag_counts.get(by, 0) + 1
         return self._event("player_infected", player_id=player_id, by=by)
 

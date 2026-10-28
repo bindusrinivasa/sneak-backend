@@ -104,6 +104,17 @@ def test_settings_are_validated() -> None:
         Zombie.validate_settings({"bogus": 1})
 
 
+def test_survivor_outside_past_grace_is_infected() -> None:
+    game, zombie, (alice,) = started(2)
+    events = game.on_out_of_bounds(alice)
+    assert [(e.kind, e.data["by"], e.data["reason"]) for e in events] == [
+        ("player_infected", None, "out_of_bounds")
+    ]
+    assert game.teams[alice] == ZOMBIES
+    assert game.tag_counts == {zombie: 0, alice: 0}
+    assert game.on_out_of_bounds(zombie) == []
+
+
 # ---------- through the API ----------
 
 

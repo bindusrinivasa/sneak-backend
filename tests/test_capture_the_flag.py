@@ -137,12 +137,24 @@ def test_settings_are_validated() -> None:
         CaptureTheFlag.validate_settings({"bogus": 1})
 
 
+def test_outside_past_grace_is_tagged_and_drops_flag(
+    mode: tuple[CaptureTheFlag, UUID, UUID],
+) -> None:
+    game, red, _ = mode
+    game.flags[BLUE].carrier = red
+    events = game.on_out_of_bounds(red)
+    assert [(e.kind, e.data["reason"]) for e in events] == [("player_tagged", "out_of_bounds")]
+    assert red in game.tagged
+    assert game.flags[BLUE].carrier is None
+    assert game.on_out_of_bounds(red) == []
+
+
 # ---------- through the API ----------
 
 
 def test_modes_endpoint(client: TestClient) -> None:
     modes = {m["name"]: m for m in client.get("/modes").json()}
-    assert set(modes) == {"free_roam", "capture_the_flag", "zombie"}
+    assert set(modes) == {"free_roam", "capture_the_flag", "zombie", "tag"}
     assert modes["capture_the_flag"]["min_players"] == 2
     assert modes["capture_the_flag"]["default_settings"]["points_to_win"] == 3
 

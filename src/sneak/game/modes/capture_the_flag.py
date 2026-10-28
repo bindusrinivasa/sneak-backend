@@ -7,6 +7,7 @@
   `capture_radius_m` of your own base to score.
 - An enemy within `tag_radius_m` of you on your half is tagged. Tagged players drop any flag
   they carry (it returns to its base) and must touch their own base before playing again.
+- A player who stays outside the play area past the grace period is tagged.
 - First team to `points_to_win` wins.
 """
 
@@ -108,6 +109,12 @@ class CaptureTheFlag(GameMode):
             self.score[team] += 1
             events.append(self._event("flag_captured", player_id=player_id, team=team))
         return events
+
+    def on_out_of_bounds(self, player_id: UUID) -> list[ModeEvent]:
+        if player_id not in self.teams or player_id in self.tagged:
+            return []
+        self._tag(player_id)
+        return [self._event("player_tagged", player_id=player_id, by=None, reason="out_of_bounds")]
 
     def check_win(self, positions: Mapping[UUID, Position]) -> dict[str, Any] | None:
         for team, points in self.score.items():

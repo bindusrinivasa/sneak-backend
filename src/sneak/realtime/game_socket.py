@@ -3,13 +3,16 @@
 Messages in both directions are JSON objects of the form `{"type": ..., "data": {...}}`.
 """
 
+import asyncio
 import json
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sneak.auth import InvalidTokenError, decode_token
 from sneak.config import Settings
@@ -19,6 +22,8 @@ from sneak.game.modes.base import Position
 from sneak.models import GameStatus
 from sneak.realtime.manager import ConnectionManager, GameRoom
 from sneak.schemas import GameOut, LocationUpdate
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -60,6 +65,9 @@ async def game_socket(websocket: WebSocket, game_id: UUID, token: str = Query())
                 "game": GameOut.from_model(game).model_dump(mode="json"),
                 "positions": manager.visible_positions(room, player_id),
                 "mode_state": room.mode.snapshot(),
+                "out_of_bounds": sorted(str(pid) for pid in room.out_of_bounds),
+                # Clients pace their location updates to this.
+                "location_min_interval_s": settings.location_min_interval_s,
             },
         )
         while True:
@@ -109,9 +117,6 @@ async def _handle_location(
     if room.status != GameStatus.ACTIVE:
         await _error(manager, websocket, "game_not_active", "Game is not running")
         return
-    if not within_radius(update.lat, update.lng, room.center_lat, room.center_lng, room.radius_m):
-        await _error(manager, websocket, "out_of_bounds", "Location is outside the play area")
-        return
     if not manager.allow_update(room, player_id, settings.location_min_interval_s):
         await _error(manager, websocket, "rate_limited", "Location updates are too frequent")
         return
@@ -120,16 +125,74 @@ async def _handle_location(
     position = Position(update.lat, update.lng, update.accuracy, datetime.now(UTC))
     room.positions[player_id] = position
 
+    sessionmaker = websocket.app.state.sessionmaker
     events = room.mode.on_location(player_id, position, room.positions)
     await manager.broadcast_location(room, player_id)
     await manager.broadcast_events(room, events)
+    await _track_bounds(manager, room, player_id, update.lat, update.lng, sessionmaker)
+    await _end_if_won(manager, room, sessionmaker)
 
+
+async def _end_if_won(
+    manager: ConnectionManager, room: GameRoom, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
     result = room.mode.check_win(room.positions)
-    if result is not None:
-        async with websocket.app.state.sessionmaker() as session:
-            game = await load_game(session, room.game_id)
-            if game is not None and game.status == GameStatus.ACTIVE:
-                await end_game(session, game, manager, result)
+    if result is None:
+        return
+    async with sessionmaker() as session:
+        game = await load_game(session, room.game_id)
+        if game is not None and game.status == GameStatus.ACTIVE:
+            await end_game(session, game, manager, result)
+
+
+async def _track_bounds(
+    manager: ConnectionManager,
+    room: GameRoom,
+    player_id: UUID,
+    lat: float,
+    lng: float,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Tell everyone when a player crosses the play-area edge. Leaving isn't blocked, but a
+    player still outside after the mode's grace period gets the mode's penalty."""
+    inside = within_radius(lat, lng, room.center_lat, room.center_lng, room.radius_m)
+    was_inside = player_id not in room.out_of_bounds
+    if inside == was_inside:
+        return
+    if inside:
+        room.out_of_bounds.discard(player_id)
+        timer = room.grace_timers.pop(player_id, None)
+        if timer is not None:
+            timer.cancel()
+        await manager.broadcast(room, "player.returned_to_area", {"player_id": str(player_id)})
+        return
+    room.out_of_bounds.add(player_id)
+    grace_s = room.mode.out_of_bounds_grace_s
+    # Announce first so the warning always reaches players before any penalty.
+    await manager.broadcast(
+        room, "player.left_area", {"player_id": str(player_id), "grace_s": grace_s}
+    )
+    room.grace_timers[player_id] = asyncio.create_task(
+        _penalize_after_grace(manager, room, player_id, grace_s, sessionmaker)
+    )
+
+
+async def _penalize_after_grace(
+    manager: ConnectionManager,
+    room: GameRoom,
+    player_id: UUID,
+    grace_s: float,
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    await asyncio.sleep(grace_s)
+    room.grace_timers.pop(player_id, None)
+    if room.status != GameStatus.ACTIVE or player_id not in room.out_of_bounds:
+        return
+    try:
+        await manager.broadcast_events(room, room.mode.on_out_of_bounds(player_id))
+        await _end_if_won(manager, room, sessionmaker)
+    except Exception:
+        logger.exception("failed to apply the out-of-bounds penalty in game %s", room.game_id)
 
 
 async def _error(manager: ConnectionManager, websocket: WebSocket, code: str, message: str) -> None:

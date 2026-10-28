@@ -12,6 +12,11 @@ Rules live behind a pluggable `GameMode` interface. Current modes (`GET /modes` 
   `capture_radius_m` (25) of the enemy flag to grab it, and carry it back to your base to score.
   An enemy within `tag_radius_m` (20) of you on *your* half is tagged: they drop the flag and must
   touch their own base to rejoin. First to `points_to_win` (3) wins. All three are game settings.
+- `zombie`: one random patient zero; a survivor within `tag_radius_m` (4) of a zombie turns
+  zombie. Zombies win if everyone is infected before `time_limit_s` (120); otherwise survivors win.
+- `tag`: one random player is it; it tags anyone within `tag_radius_m` (4) and they become it.
+  No tag-backs for `no_tag_back_s` (10). Whoever is it when `time_limit_s` (120) runs out loses;
+  the result ranks everyone by time spent as it.
 
 ## Stack
 
@@ -53,7 +58,7 @@ src/sneak/
   realtime/manager.py     live rooms: connections, last positions, rate limits, broadcasts
   realtime/game_socket.py WebSocket endpoint /ws/games/{id}?token=...
   game/lifecycle.py       start/end transitions shared by REST and the socket
-  game/modes/             GameMode base class, free_roam, capture_the_flag
+  game/modes/             GameMode base class, free_roam, capture_the_flag, zombie, tag
   game/geo.py             haversine distance, play-area check
 ```
 
@@ -78,18 +83,26 @@ Authenticated routes take `Authorization: Bearer <token>`.
 Connect to `/ws/games/{id}?token=<token>`. Every message is `{"type": ..., "data": {...}}`.
 
 - Client → server: `location.update` `{lat, lng, accuracy?}`
-- Server → client: `game.state` (on connect; includes `mode_state`, e.g. teams/flags/score), `player.joined`, `player.location`,
-  `game.started`, `game.ended`, `game.event` (mode-specific), `error` `{code, message}`
+- Server → client: `game.state` (on connect; includes `mode_state`, e.g. teams/flags/score;
+  `out_of_bounds`, the ids of players outside the play area; and `location_min_interval_s`),
+  `player.joined`, `player.location`, `player.left_area` `{player_id, grace_s}` /
+  `player.returned_to_area` `{player_id}`, `game.started`, `game.ended`, `game.event`
+  (mode-specific), `error` `{code, message}`
 
-A location update is accepted only if the game is active, the point is inside the play area and
-the player hasn't sent one in the last `LOCATION_MIN_INTERVAL_S` seconds. Accepted updates are
+A location update is accepted only if the game is active and the player hasn't sent one in the
+last `LOCATION_MIN_INTERVAL_S` seconds. Leaving the play area isn't blocked: when a player crosses
+its edge, everyone gets `player.left_area` or `player.returned_to_area`, and the mode's rules
+still apply. A player still outside after the mode's `out_of_bounds_grace_s` (5 s) gets the mode's
+penalty via `on_out_of_bounds`: zombie survivors turn, tag runners become it, capture-the-flag
+players are tagged, and free roam does nothing. Penalty events carry `reason: "out_of_bounds"`
+and `by: null`. Accepted updates are
 kept in memory, passed to the mode, and forwarded to players the mode lets see them. Sends to
 each phone run concurrently with a 2 s timeout, so one bad connection can't stall the rest.
 
 ### Adding a game mode
 
 Subclass `GameMode` in `game/modes/`, override the hooks you need (`validate_settings`,
-`on_start`, `on_location`, `visible_to`, `check_win`, `snapshot`), and register it in
+`on_start`, `on_location`, `on_out_of_bounds`, `visible_to`, `check_win`, `snapshot`), and register it in
 `game/registry.py`. Set `self.teams` in `on_start` to have teams saved on each player.
 `game/modes/capture_the_flag.py` is a complete example.
 

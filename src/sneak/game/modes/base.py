@@ -42,6 +42,8 @@ class GameMode:
     title: ClassVar[str]
     description: ClassVar[str]
     min_players: ClassVar[int] = 1
+    # Seconds a player may stay outside the play area before `on_out_of_bounds` is called.
+    out_of_bounds_grace_s: ClassVar[float] = 5.0
 
     def __init__(self, game_id: UUID, area: Area, settings: Mapping[str, Any]) -> None:
         self.game_id = game_id
@@ -62,6 +64,10 @@ class GameMode:
         self, player_id: UUID, position: Position, positions: Mapping[UUID, Position]
     ) -> list[ModeEvent]:
         """Called after a valid location update has been recorded in `positions`."""
+        return []
+
+    def on_out_of_bounds(self, player_id: UUID) -> list[ModeEvent]:
+        """Called once when a player has stayed outside the play area for the grace period."""
         return []
 
     def visible_to(self, viewer_id: UUID, subject_id: UUID) -> bool:
