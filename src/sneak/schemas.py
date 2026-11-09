@@ -12,15 +12,64 @@ class PlayerCreate(BaseModel):
 
 
 class PlayerOut(BaseModel):
+    """What other players see."""
+
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     display_name: str
+    username: str | None = None
+
+
+class AccountOut(PlayerOut):
+    """The signed-in player's own account, including private fields."""
+
+    phone: str | None
+    created_at: datetime
 
 
 class PlayerWithToken(BaseModel):
     player: PlayerOut
     token: str
+
+
+# E.164: a plus, a country code that doesn't start with 0, up to 15 digits in all.
+E164 = r"^\+[1-9]\d{6,14}$"
+
+
+class PhoneStart(BaseModel):
+    phone: str = Field(pattern=E164)
+
+
+class PhoneStartOut(BaseModel):
+    # Seconds before the app may ask for another code.
+    resend_after_s: int
+    # Only from the development verifier, so the code can be typed in without a real SMS.
+    dev_code: str | None = None
+
+
+class PhoneVerify(BaseModel):
+    phone: str = Field(pattern=E164)
+    code: str = Field(pattern=r"^\d{6}$")
+
+
+class SignedIn(BaseModel):
+    player: AccountOut
+    token: str
+    # True when this phone number has never signed in before.
+    is_new: bool
+
+
+class AccountUpdate(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=32)
+    username: str | None = None
+
+
+class UsernameCheck(BaseModel):
+    username: str
+    available: bool
+    # Why it can't be used, ready to show, when it can't.
+    reason: str | None = None
 
 
 class PlayArea(BaseModel):
