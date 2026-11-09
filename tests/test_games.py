@@ -18,7 +18,13 @@ def test_cors_allows_test_page_origin(client: TestClient) -> None:
 def test_create_player_and_me(client: TestClient) -> None:
     player = new_player(client, "Ada")
     response = client.get("/players/me", headers=player.headers)
-    assert response.json() == {"id": player.id, "display_name": "Ada"}
+    body = response.json()
+    assert (body["id"], body["display_name"], body["username"], body["phone"]) == (
+        player.id,
+        "Ada",
+        None,
+        None,
+    )
 
 
 def test_requires_token(client: TestClient) -> None:

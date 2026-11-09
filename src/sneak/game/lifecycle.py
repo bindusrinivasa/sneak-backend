@@ -70,7 +70,13 @@ async def end_game(
         if room.timer is not None and room.timer is not asyncio.current_task():
             room.timer.cancel()
         payload = GameOut.from_model(game).model_dump(mode="json")
-        await manager.broadcast(room, "game.ended", {"game": payload, "result": result})
+        # The final mode state, so scores are complete even when the host ends the game early
+        # (no `result` then) and nothing has changed since the last event.
+        await manager.broadcast(
+            room,
+            "game.ended",
+            {"game": payload, "result": result, "mode_state": room.mode.snapshot()},
+        )
         if not room.connections:
             manager.discard(game.id)
     return game

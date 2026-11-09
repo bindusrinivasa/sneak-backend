@@ -50,6 +50,6 @@ async def current_player(
     except InvalidTokenError:
         raise unauthorized from None
     player = await session.get(Player, player_id)
-    if player is None:
+    if player is None or player.deleted_at is not None:
         raise unauthorized
     return player

@@ -37,6 +37,13 @@ uvicorn sneak.main:app --reload   # creates sneak.db on first start
 
 Interactive API docs: http://localhost:8000/docs
 
+### Phone sign-in codes
+
+Without Twilio settings, sign-in uses a development verifier: no SMS is sent, the code is printed in
+the server log and returned to the app (which shows it on the code screen). To send real texts, create
+a [Twilio Verify](https://www.twilio.com/docs/verify) service and set `TWILIO_ACCOUNT_SID`,
+`TWILIO_AUTH_TOKEN` and `TWILIO_VERIFY_SERVICE_SID` in `.env`.
+
 ## Checks
 
 ```sh
@@ -52,9 +59,11 @@ src/sneak/
   main.py                 create_app(): wires settings, DB engine, routers, ConnectionManager
   config.py               Settings from env / .env
   models.py               Player, Game, GamePlayer
+  phone_verification.py   sign-in codes (Twilio Verify, or a development verifier) and send limits
+  usernames.py            username rules
   schemas.py              pydantic request/response models
-  auth.py                 guest JWTs and the current_player dependency
-  api/                    REST: /health, /players, /games
+  auth.py                 JWTs and the current_player dependency
+  api/                    REST: /health, /auth/phone, /players, /games
   realtime/manager.py     live rooms: connections, last positions, rate limits, broadcasts
   realtime/game_socket.py WebSocket endpoint /ws/games/{id}?token=...
   game/lifecycle.py       start/end transitions shared by REST and the socket
@@ -67,8 +76,13 @@ src/sneak/
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/health` | Checks DB connectivity |
+| POST | `/auth/phone/start` | `{phone}` (E.164) → texts a 6-digit code. Rate limited per number and per IP. Returns `dev_code` only from the development verifier |
+| POST | `/auth/phone/verify` | `{phone, code}` → `{player, token, is_new}`. Signs in, or creates the account. Send a guest token as `Authorization` to keep that guest's player |
 | POST | `/players` | `{display_name}` → `{player, token}` (guest account) |
-| GET | `/players/me` | |
+| GET | `/players/me` | Your account, including `phone` |
+| PATCH | `/players/me` | `{display_name?, username?}`; 409 if the username is taken or breaks the rules |
+| GET | `/players/usernames/{username}` | `{username, available, reason}` for the username field |
+| DELETE | `/players/me` | Deletes the account: wipes name, username and phone, invalidates tokens; past games show "Deleted player" |
 | GET | `/modes` | Game modes with descriptions and default settings |
 | POST | `/games` | `{mode, play_area: {center_lat, center_lng, radius_m}, settings}`; settings are validated by the mode; caller becomes host |
 | POST | `/games/join` | `{join_code}`; only while in the lobby |

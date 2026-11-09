@@ -198,6 +198,8 @@ def test_lobby_and_lifecycle_events_are_pushed(client: TestClient) -> None:
         ended = ws.receive_json()
         assert ended["type"] == "game.ended"
         assert ended["data"]["game"]["status"] == "finished"
+        assert ended["data"]["result"] is None
+        assert "mode_state" in ended["data"]
 
 
 def test_ended_game_with_no_connections_frees_its_room(client: TestClient) -> None:

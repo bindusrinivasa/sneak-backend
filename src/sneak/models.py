@@ -48,7 +48,13 @@ class Player(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     display_name: Mapped[str] = mapped_column(String(32))
+    # E.164 (+14155550123). Guests (created without signing in) have none.
+    phone: Mapped[str | None] = mapped_column(String(16), unique=True)
+    # Lowercase handle friends search for. Set after the first phone sign-in.
+    username: Mapped[str | None] = mapped_column(String(20), unique=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # Deleted accounts keep their row so past games still load, with personal data wiped.
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class Game(Base):
