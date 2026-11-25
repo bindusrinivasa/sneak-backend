@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sneak.api import games, health, modes, phone_sign_in, players
 from sneak.config import Settings, get_settings
 from sneak.db import make_engine, make_sessionmaker
+from sneak.game.lifecycle import GameContext, recover_running_games
 from sneak.models import Base
 from sneak.phone_verification import SendLimiter, make_verifier
 from sneak.realtime import game_socket
@@ -22,7 +23,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         app.state.sessionmaker = make_sessionmaker(engine)
+        app.state.games = GameContext(app.state.manager, app.state.sessionmaker, settings)
+        await recover_running_games(app.state.games)
         yield
+        app.state.manager.close()
         await engine.dispose()
 
     app = FastAPI(title="Sneak", lifespan=lifespan)

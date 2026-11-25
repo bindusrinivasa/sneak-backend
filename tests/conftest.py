@@ -22,7 +22,8 @@ def make_client(tmp_path: Path) -> Iterator[Callable[..., TestClient]]:
         settings = Settings(
             database_url=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
             jwt_secret="test-secret-that-is-at-least-32-bytes",
-            **{"location_min_interval_s": 0.0, **overrides},
+            # Tests move players instantly, so the speed check is off unless a test asks for it.
+            **{"location_min_interval_s": 0.0, "max_speed_ms": 0.0, **overrides},
         )
         client = TestClient(create_app(settings))
         client.__enter__()

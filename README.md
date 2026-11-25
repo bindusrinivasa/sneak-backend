@@ -10,21 +10,27 @@ Rules live behind a pluggable `GameMode` interface. Current modes (`GET /modes` 
 - `capture_the_flag`: two teams (assigned randomly at start, 2+ players). The play area is split
   down the middle (red west, blue east) with a flag base in each half. Get within
   `capture_radius_m` (25) of the enemy flag to grab it, and carry it back to your base to score.
-  An enemy within `tag_radius_m` (20) of you on *your* half is tagged: they drop the flag and must
-  touch their own base to rejoin. First to `points_to_win` (3) wins. All three are game settings.
-- `zombie`: one random patient zero; a survivor within `tag_radius_m` (4) of a zombie turns
-  zombie. Zombies win if everyone is infected before `time_limit_s` (120); otherwise survivors win.
-- `tag`: one random player is it; it tags anyone within `tag_radius_m` (4) and they become it.
-  No tag-backs for `no_tag_back_s` (10). Whoever is it when `time_limit_s` (120) runs out loses;
-  the result ranks everyone by time spent as it.
+  An enemy who stays within `tag_radius_m` (20) of you on *your* half for `tag_hold_s` (1) is tagged: they drop the flag and must
+  touch their own base to rejoin. First to `points_to_win` (3) wins. All four are game settings.
+- `zombie`: one random patient zero; a survivor who stays within `tag_radius_m` (8) of a zombie
+  for `tag_hold_s` (1) turns zombie. Zombies win if everyone is infected before `time_limit_s`
+  (120); otherwise survivors win.
+- `tag`: one random player is it; anyone who stays within `tag_radius_m` (8) of it for
+  `tag_hold_s` (1) becomes it. No tag-backs for `no_tag_back_s` (10). Whoever is it when
+  `time_limit_s` (120) runs out loses; the result ranks everyone by time spent as it.
+
+Tags in every mode allow for GPS error: reach is stretched by half the combined stated
+uncertainty of the two readings (at most 8 m), and contact has to last `tag_hold_s`, so one
+stray reading can't tag anyone.
 
 ## Stack
 
 FastAPI · native WebSockets · SQLAlchemy 2 (async) + SQLite (aiosqlite) · PyJWT guest tokens ·
 pytest · ruff · mypy
 
-Deliberately lightweight: one process, one SQLite file, no Docker. Live game state (connections,
-positions) lives in memory and is never written to the database.
+Deliberately lightweight: one process, one SQLite file, no Docker. Connections and positions live
+in memory and are never written to the database. The rules' state (who is it, scores, teams) is
+saved whenever it changes, so a running game survives a restart.
 
 ## Setup
 
@@ -36,6 +42,9 @@ uvicorn sneak.main:app --reload   # creates sneak.db on first start
 ```
 
 Interactive API docs: http://localhost:8000/docs
+
+For the click-to-move test pages in `sneak-app`, add `--env-file test-pages.env`: it turns off
+the speed and silent-player checks, which those pages can't satisfy.
 
 ### Phone sign-in codes
 
@@ -66,7 +75,8 @@ src/sneak/
   api/                    REST: /health, /auth/phone, /players, /games
   realtime/manager.py     live rooms: connections, last positions, rate limits, broadcasts
   realtime/game_socket.py WebSocket endpoint /ws/games/{id}?token=...
-  game/lifecycle.py       start/end transitions shared by REST and the socket
+  game/lifecycle.py       start, end, leave/kick, silent-player watchdog, recovery after a restart
+  game/location_checks.py which location readings are refused (mock, too vague, too fast)
   game/modes/             GameMode base class, free_roam, capture_the_flag, zombie, tag
   game/geo.py             haversine distance, play-area check
 ```
@@ -89,6 +99,14 @@ src/sneak/
 | GET | `/games/{id}` | Members only |
 | POST | `/games/{id}/start` | Host only |
 | POST | `/games/{id}/end` | Host only |
+| POST | `/games/{id}/leave` | Leave a lobby or a running game. A host who leaves hands over to the earliest joiner |
+| POST | `/games/{id}/kick` | `{player_id}`; host only. The player is disconnected and can't rejoin |
+
+Leaving a lobby removes you from the game (you can join again). Leaving or being kicked mid-game
+keeps you in `players` with `status: "out"` so the results stay complete, and the mode takes you
+out of play: in tag a random player becomes it if it leaves, in capture the flag a carried flag
+goes home. The game ends when nobody is left (`everyone_left`), when a running game drops below
+the mode's minimum (`not_enough_players`), or when a side has nobody left to play it.
 
 Authenticated routes take `Authorization: Bearer <token>`.
 
@@ -96,12 +114,14 @@ Authenticated routes take `Authorization: Bearer <token>`.
 
 Connect to `/ws/games/{id}?token=<token>`. Every message is `{"type": ..., "data": {...}}`.
 
-- Client → server: `location.update` `{lat, lng, accuracy?}`
+- Client → server: `location.update` `{lat, lng, accuracy?, mocked?}`
 - Server → client: `game.state` (on connect; includes `mode_state`, e.g. teams/flags/score;
-  `out_of_bounds`, the ids of players outside the play area; and `location_min_interval_s`),
-  `player.joined`, `player.location`, `player.left_area` `{player_id, grace_s}` /
-  `player.returned_to_area` `{player_id}`, `game.started`, `game.ended`, `game.event`
-  (mode-specific), `error` `{code, message}`
+  `out_of_bounds`, the ids of players outside the play area; `silent`, the ids of players whose
+  phones have gone quiet; and `location_min_interval_s`), `player.joined`, `player.left`
+  `{player_id, reason: "left" | "kicked", game}`, `player.location`, `player.left_area`
+  `{player_id, grace_s}` / `player.returned_to_area` `{player_id}`, `player.went_silent`
+  `{player_id, grace_s}` / `player.back` `{player_id}`, `game.started`, `game.ended`
+  `{game, result, reason, mode_state}`, `game.event` (mode-specific), `error` `{code, message}`
 
 A location update is accepted only if the game is active and the player hasn't sent one in the
 last `LOCATION_MIN_INTERVAL_S` seconds. Leaving the play area isn't blocked: when a player crosses
@@ -109,28 +129,44 @@ its edge, everyone gets `player.left_area` or `player.returned_to_area`, and the
 still apply. A player still outside after the mode's `out_of_bounds_grace_s` (5 s) gets the mode's
 penalty via `on_out_of_bounds`: zombie survivors turn, tag runners become it, capture-the-flag
 players are tagged, and free roam does nothing. Penalty events carry `reason: "out_of_bounds"`
-and `by: null`. Accepted updates are
+and `by: null`.
+
+A reading is refused, with an `error` saying why, if the phone marked it as mocked
+(`mocked_location`), its accuracy is worse than `MAX_LOCATION_ACCURACY_M` (`poor_accuracy`), or
+it is further from the player's last accepted position than anyone could run in the time
+between (`too_fast`, `MAX_SPEED_MS`). These stop fake-GPS apps and teleporting, not a modified
+app that lies carefully.
+
+A player who sends nothing usable for `SILENT_AFTER_S` (locked phone, closed app, no signal) is
+announced with `player.went_silent`, and can't tag or be tagged where they were last seen. Still
+quiet `SILENT_GRACE_S` later, they get the mode's penalty via `on_silent` (the same as leaving
+the area, with `reason: "silent"`), so going quiet is not a way to hide. A running game nobody
+has sent a location to for `ABANDONED_AFTER_S` is ended.
+
+Accepted updates are
 kept in memory, passed to the mode, and forwarded to players the mode lets see them. Sends to
 each phone run concurrently with a 2 s timeout, so one bad connection can't stall the rest.
 
 ### Adding a game mode
 
 Subclass `GameMode` in `game/modes/`, override the hooks you need (`validate_settings`,
-`on_start`, `on_location`, `on_out_of_bounds`, `visible_to`, `check_win`, `snapshot`), and register it in
+`on_start`, `on_location`, `on_out_of_bounds`, `on_silent`, `on_leave`, `visible_to`, `check_win`,
+`snapshot`, and `export_state`/`restore_state` so it survives a restart), and register it in
 `game/registry.py`. Set `self.teams` in `on_start` to have teams saved on each player.
 `game/modes/capture_the_flag.py` is a complete example.
 
 ## Known limitations
 
-- Live state (connections, latest positions, mode state) is in-process memory, so run a single
-  server instance, and a restart forgets positions. Scaling out needs Postgres + Redis pub/sub.
+- Connections and latest positions are in-process memory, so run a single server instance.
+  Scaling out needs Postgres + Redis pub/sub.
+- After a restart, running games are rebuilt from their saved mode state and their clocks carry
+  on, but positions, out-of-bounds countdowns and held contacts start again as phones reconnect.
+  A game with no saved state (started before this was added) is ended instead.
 - No location history is stored, so there's no post-game replay.
 - Tables are created on startup and there are no migrations. Once there's data worth keeping,
   add Alembic before changing the schema (until then, deleting `sneak.db` is fine).
-- Rooms for games that are started but never ended stay in memory until restart.
-- A server restart mid-game loses mode state (e.g. capture-the-flag score and flag carriers).
-- Guest accounts only; no real sign-in.
-- No timer/tick loop yet, so modes can't react to the passage of time.
+- Lobbies that are never started or closed are kept forever.
+- The location checks trust what the phone reports; a modified app can still cheat.
 
 ## Open gameplay questions
 
@@ -138,4 +174,3 @@ Subclass `GameMode` in `game/modes/`, override the hooks you need (`validate_set
 - Roles and teams: assigned by the host, randomly, or by the mode?
 - What can each player see of others, and how often (constant, periodic reveals, proximity)?
 - How does a game end: time limit, last player standing, score target?
-- Anti-cheat: GPS spoofing and speed checks (e.g. reject impossible speeds between pings).

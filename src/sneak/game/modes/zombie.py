@@ -1,10 +1,12 @@
 """Zombie (infection) across a city.
 
 - At the start one random player is patient zero; everyone else is a survivor.
-- A survivor within `tag_radius_m` of a zombie is infected and becomes a zombie too.
-- A survivor who stays outside the play area past the grace period is infected too.
+- A survivor who stays within `tag_radius_m` of a zombie for `tag_hold_s` is infected and
+  becomes a zombie too.
+- A survivor who stays outside the play area past the grace period, or whose phone goes quiet
+  for too long, is infected too.
 - Zombies win if everyone is infected before the buzzer; whoever is still a survivor when
-  `time_limit_s` runs out wins.
+  `time_limit_s` runs out wins. If every zombie leaves the game, the survivors win.
 """
 
 import random
@@ -14,8 +16,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from sneak.game.geo import haversine_m
-from sneak.game.modes.base import Area, GameMode, ModeEvent, Position
+from sneak.game.modes.base import Area, ContactTimer, GameMode, ModeEvent, Position, within_reach
 
 ZOMBIES = "zombies"
 SURVIVORS = "survivors"
@@ -25,7 +26,9 @@ class ZombieSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     time_limit_s: int = Field(default=120, ge=30, le=3600)
-    tag_radius_m: float = Field(default=4, gt=0, le=200)
+    tag_radius_m: float = Field(default=8, gt=0, le=200)
+    # How long a zombie and a survivor must stay in reach before the infection counts.
+    tag_hold_s: float = Field(default=1, ge=0, le=10)
 
 
 class Zombie(GameMode):
@@ -43,9 +46,12 @@ class Zombie(GameMode):
     def __init__(self, game_id: UUID, area: Area, settings: Mapping[str, Any]) -> None:
         super().__init__(game_id, area, settings)
         self.config = ZombieSettings.model_validate(settings)
+        self.contact = ContactTimer(self.config.tag_hold_s)
         self.patient_zero: UUID | None = None
         # Survivors and zombies are saved as teams, so `teams` holds everyone's side.
         self.tag_counts: dict[UUID, int] = {}
+        # Players who left mid-game: they keep their side for the results but are out of play.
+        self.gone: set[UUID] = set()
 
     def on_start(self, player_ids: Sequence[UUID]) -> list[ModeEvent]:
         self.patient_zero = random.choice(list(player_ids))
@@ -60,13 +66,16 @@ class Zombie(GameMode):
     def on_location(
         self, player_id: UUID, position: Position, positions: Mapping[UUID, Position]
     ) -> list[ModeEvent]:
-        side = self.teams.get(player_id)
+        side = self._side(player_id)
         if side is None:
             return []
         events: list[ModeEvent] = []
         for other_id, other in positions.items():
-            other_side = self.teams.get(other_id)
-            if other_side is None or other_side == side or not self._in_reach(position, other):
+            other_side = self._side(other_id)
+            if other_side is None or other_side == side:
+                continue
+            touching = within_reach(position, other, self.config.tag_radius_m)
+            if not self.contact.held(player_id, other_id, touching):
                 continue
             if side == ZOMBIES:
                 events.append(self._infect(other_id, by=player_id))
@@ -77,20 +86,32 @@ class Zombie(GameMode):
         return events
 
     def on_out_of_bounds(self, player_id: UUID) -> list[ModeEvent]:
-        if self.teams.get(player_id) != SURVIVORS:
+        return self._penalize(player_id, "out_of_bounds")
+
+    def on_silent(self, player_id: UUID) -> list[ModeEvent]:
+        return self._penalize(player_id, "silent")
+
+    def on_leave(self, player_id: UUID) -> list[ModeEvent]:
+        if self._side(player_id) is None:
             return []
-        return [self._infect(player_id, by=None)]
+        self.gone.add(player_id)
+        self.contact.forget(player_id)
+        return [self._event("player_left", player_id=player_id)]
 
     def check_win(self, positions: Mapping[UUID, Position]) -> dict[str, Any] | None:
-        if self.teams and not self.survivors():
+        if not self.teams:
+            return None
+        if not self.survivors():
             return self._result(ZOMBIES)
+        if not any(self._side(pid) == ZOMBIES for pid in self.teams):
+            return self._result(SURVIVORS)  # every zombie left the game
         return None
 
     def on_time_up(self) -> dict[str, Any] | None:
         return self._result(SURVIVORS if self.survivors() else ZOMBIES)
 
     def survivors(self) -> list[UUID]:
-        return [pid for pid, side in self.teams.items() if side == SURVIVORS]
+        return [pid for pid in self.teams if self._side(pid) == SURVIVORS]
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -100,16 +121,35 @@ class Zombie(GameMode):
             "settings": self.config.model_dump(),
         }
 
-    def _in_reach(self, a: Position, b: Position) -> bool:
-        return haversine_m(a.lat, a.lng, b.lat, b.lng) <= self.config.tag_radius_m
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "teams": {str(pid): side for pid, side in self.teams.items()},
+            "patient_zero": str(self.patient_zero) if self.patient_zero else None,
+            "tag_counts": {str(pid): count for pid, count in self.tag_counts.items()},
+            "gone": sorted(str(pid) for pid in self.gone),
+        }
 
-    def _infect(self, player_id: UUID, by: UUID | None) -> ModeEvent:
-        """Turn `player_id`. `by` is the zombie who tagged them, or None for leaving the area."""
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        self.teams = {UUID(pid): side for pid, side in state["teams"].items()}
+        self.patient_zero = UUID(state["patient_zero"]) if state["patient_zero"] else None
+        self.tag_counts = {UUID(pid): count for pid, count in state["tag_counts"].items()}
+        self.gone = {UUID(pid) for pid in state["gone"]}
+
+    def _side(self, player_id: UUID) -> str | None:
+        """The side of a player who is still in the game."""
+        return None if player_id in self.gone else self.teams.get(player_id)
+
+    def _penalize(self, player_id: UUID, reason: str) -> list[ModeEvent]:
+        if self._side(player_id) != SURVIVORS:
+            return []
+        return [self._infect(player_id, by=None, reason=reason)]
+
+    def _infect(self, player_id: UUID, by: UUID | None, reason: str | None = None) -> ModeEvent:
+        """Turn `player_id`. `by` is the zombie who tagged them, or None when `reason` says why."""
         self.teams[player_id] = ZOMBIES
+        self.contact.forget(player_id)
         if by is None:
-            return self._event(
-                "player_infected", player_id=player_id, by=None, reason="out_of_bounds"
-            )
+            return self._event("player_infected", player_id=player_id, by=None, reason=reason)
         self.tag_counts[by] = self.tag_counts.get(by, 0) + 1
         return self._event("player_infected", player_id=player_id, by=by)
 

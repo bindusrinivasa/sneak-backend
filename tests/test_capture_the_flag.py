@@ -30,7 +30,7 @@ def nudge(position: Position, meters_east: float) -> Position:
 @pytest.fixture
 def mode() -> tuple[CaptureTheFlag, UUID, UUID]:
     """A game with one red player and one blue player."""
-    game = CaptureTheFlag(uuid4(), AREA, {})
+    game = CaptureTheFlag(uuid4(), AREA, {"tag_hold_s": 0})
     red, blue = uuid4(), uuid4()
     game.on_start([red, blue])
     game.teams = {red: RED, blue: BLUE}
@@ -126,7 +126,13 @@ def test_snapshot_is_json_ready(mode: Any) -> None:
     snapshot = game.snapshot()
     assert snapshot["teams"][str(red)] == RED
     assert set(snapshot["flags"]) == {RED, BLUE}
-    assert snapshot["settings"] == {"points_to_win": 3, "tag_radius_m": 20, "capture_radius_m": 25}
+    assert snapshot["settings"] == {
+        "points_to_win": 3,
+        "tag_radius_m": 20,
+        "tag_hold_s": 0,
+        "capture_radius_m": 25,
+    }
+    assert CaptureTheFlag.validate_settings({})["tag_hold_s"] == 1
 
 
 def test_settings_are_validated() -> None:
@@ -147,6 +153,56 @@ def test_outside_past_grace_is_tagged_and_drops_flag(
     assert red in game.tagged
     assert game.flags[BLUE].carrier is None
     assert game.on_out_of_bounds(red) == []
+
+
+def test_tag_allows_for_gps_error_and_needs_contact_to_be_held() -> None:
+    game = CaptureTheFlag(uuid4(), AREA, {"tag_hold_s": 1})
+    red, blue = uuid4(), uuid4()
+    game.teams = {red: RED, blue: BLUE}
+    now = [100.0]
+    game.contact.clock = lambda: now[0]
+    home = base_of(game, BLUE)
+
+    def vague(meters_east: float) -> Position:
+        spot = nudge(home, meters_east)
+        return Position(spot.lat, spot.lng, 10, spot.recorded_at)
+
+    positions: dict[UUID, Position] = {}
+    move(game, positions, blue, vague(0))
+    # 30 m apart is past the 20 m radius even with the 7 m allowance for two 10 m readings.
+    assert move(game, positions, red, vague(-30)) == []
+    assert move(game, positions, red, vague(-26)) == []  # in reach, but only just now
+    now[0] += 1
+    assert move(game, positions, blue, vague(0)) == ["player_tagged"]
+    assert game.tagged == {red}
+
+
+def test_silent_player_is_tagged(mode: tuple[CaptureTheFlag, UUID, UUID]) -> None:
+    game, red, _ = mode
+    events = game.on_silent(red)
+    assert [(e.kind, e.data["reason"]) for e in events] == [("player_tagged", "silent")]
+
+
+def test_leaving_drops_the_flag_and_a_whole_team_leaving_ends_it(
+    mode: tuple[CaptureTheFlag, UUID, UUID],
+) -> None:
+    game, red, blue = mode
+    game.flags[BLUE].carrier = red
+    assert game.check_win({}) is None
+    assert [e.kind for e in game.on_leave(red)] == ["player_left"]
+    assert game.flags[BLUE].carrier is None
+    assert game.check_win({}) == {"winner": BLUE, "score": {RED: 0, BLUE: 0}}
+
+
+def test_state_survives_a_restart(mode: tuple[CaptureTheFlag, UUID, UUID]) -> None:
+    game, red, blue = mode
+    game.score[RED] = 2
+    game.flags[BLUE].carrier = red
+    game.tagged.add(blue)
+
+    restored = CaptureTheFlag(uuid4(), AREA, {"tag_hold_s": 0})
+    restored.restore_state(game.export_state())
+    assert restored.snapshot() == game.snapshot()
 
 
 # ---------- through the API ----------

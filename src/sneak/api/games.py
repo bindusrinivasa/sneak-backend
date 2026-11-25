@@ -8,11 +8,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sneak.auth import current_player
 from sneak.db import get_session
-from sneak.game.lifecycle import end_game, load_game, start_game
+from sneak.game.lifecycle import (
+    GameContext,
+    active_players,
+    end_game,
+    load_game,
+    remove_player,
+    start_game,
+)
 from sneak.game.registry import MODES, get_mode
-from sneak.models import Game, GamePlayer, GameStatus, Player
+from sneak.models import Game, GamePlayer, GameStatus, Player, PlayerStatus
 from sneak.realtime.manager import ConnectionManager
-from sneak.schemas import GameCreate, GameJoin, GameOut, PlayerOut
+from sneak.schemas import GameCreate, GameJoin, GameKick, GameOut, PlayerOut
 
 router = APIRouter(prefix="/games", tags=["games"])
 
@@ -24,6 +31,11 @@ JOIN_CODE_ATTEMPTS = 10
 def get_manager(request: Request) -> ConnectionManager:
     manager: ConnectionManager = request.app.state.manager
     return manager
+
+
+def get_context(request: Request) -> GameContext:
+    context: GameContext = request.app.state.games
+    return context
 
 
 async def _new_join_code(session: AsyncSession) -> str:
@@ -45,6 +57,14 @@ async def _game_or_404(session: AsyncSession, game_id: UUID) -> Game:
 def _require_member(game: Game, player: Player) -> None:
     if not any(gp.player_id == player.id for gp in game.players):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not a member of this game")
+
+
+def _require_playing(game: Game, player_id: UUID, problem: str) -> None:
+    """The player must be a member who hasn't left, in a game that isn't over."""
+    if game.status == GameStatus.FINISHED:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Game is already finished")
+    if not any(gp.player_id == player_id for gp in active_players(game)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, problem)
 
 
 def _require_host(game: Game, player: Player) -> None:
@@ -99,8 +119,13 @@ async def join_game(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No game with that code")
     game = await _game_or_404(session, game_id)
 
-    if any(gp.player_id == player.id for gp in game.players):
+    membership = next((gp for gp in game.players if gp.player_id == player.id), None)
+    if membership is not None and membership.status == PlayerStatus.ACTIVE:
         return GameOut.from_model(game)
+    if str(player.id) in game.kicked:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "The host removed you from this game")
+    if membership is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You left this game")
     if game.status != GameStatus.LOBBY:
         raise HTTPException(status.HTTP_409_CONFLICT, "Game has already started")
 
@@ -132,22 +157,51 @@ async def get_game(
 @router.post("/{game_id}/start")
 async def start(
     game_id: UUID,
-    request: Request,
     player: Player = Depends(current_player),
     session: AsyncSession = Depends(get_session),
-    manager: ConnectionManager = Depends(get_manager),
+    context: GameContext = Depends(get_context),
 ) -> GameOut:
     game = await _game_or_404(session, game_id)
     _require_host(game, player)
     if game.status != GameStatus.LOBBY:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Game is {game.status.value}")
     mode = get_mode(game.mode)
-    if len(game.players) < mode.min_players:
+    if len(active_players(game)) < mode.min_players:
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"{mode.title} needs at least {mode.min_players} players"
         )
-    sessionmaker = request.app.state.sessionmaker
-    return GameOut.from_model(await start_game(session, game, manager, sessionmaker))
+    return GameOut.from_model(await start_game(session, game, context))
+
+
+@router.post("/{game_id}/leave")
+async def leave(
+    game_id: UUID,
+    player: Player = Depends(current_player),
+    session: AsyncSession = Depends(get_session),
+    context: GameContext = Depends(get_context),
+) -> GameOut:
+    """Leave a lobby or a running game. If the host leaves, the player who joined earliest
+    becomes host; the game ends if nobody (or too few to play) is left."""
+    game = await _game_or_404(session, game_id)
+    _require_playing(game, player.id, "You're not in this game")
+    return GameOut.from_model(await remove_player(session, game, player.id, context, "left"))
+
+
+@router.post("/{game_id}/kick")
+async def kick(
+    game_id: UUID,
+    body: GameKick,
+    player: Player = Depends(current_player),
+    session: AsyncSession = Depends(get_session),
+    context: GameContext = Depends(get_context),
+) -> GameOut:
+    """Remove a player from a lobby or a running game. Host only; they can't join again."""
+    game = await _game_or_404(session, game_id)
+    _require_host(game, player)
+    if body.player_id == player.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can't remove yourself; leave instead")
+    _require_playing(game, body.player_id, "That player isn't in this game")
+    return GameOut.from_model(await remove_player(session, game, body.player_id, context, "kicked"))
 
 
 @router.post("/{game_id}/end")

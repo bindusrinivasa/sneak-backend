@@ -9,6 +9,7 @@ import logging
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -16,12 +17,16 @@ from fastapi import WebSocket
 
 from sneak.game.modes.base import Area, GameMode, ModeEvent, Position
 from sneak.game.registry import get_mode
-from sneak.models import Game, GameStatus
+from sneak.models import Game, GameStatus, PlayerStatus
 
 logger = logging.getLogger(__name__)
 
 # A phone on a bad connection shouldn't hold up messages to everyone else.
 SEND_TIMEOUT_S = 2.0
+
+# WebSocket close codes the app shouldn't reconnect after.
+CLOSE_REPLACED = 4000
+CLOSE_REMOVED = 4403
 
 
 @dataclass
@@ -41,6 +46,21 @@ class GameRoom:
     grace_timers: dict[UUID, asyncio.Task[None]] = field(default_factory=dict)
     # Ends the game when the mode's time limit runs out.
     timer: asyncio.Task[None] | None = None
+    # Players taking part in the running game (not those who left).
+    players: set[UUID] = field(default_factory=set)
+    # When the game started running in this process, and when each player's last usable location
+    # arrived (monotonic seconds). Players quiet for too long are in `silent`; those already
+    # given the mode's penalty for it are in `silent_penalized`.
+    active_since: float = 0.0
+    last_seen: dict[UUID, float] = field(default_factory=dict)
+    silent: set[UUID] = field(default_factory=set)
+    silent_penalized: set[UUID] = field(default_factory=set)
+    # Checks for silent players while the game runs.
+    watchdog: asyncio.Task[None] | None = None
+
+    def tasks(self) -> list[asyncio.Task[None]]:
+        tasks = [self.timer, self.watchdog, *self.grace_timers.values()]
+        return [task for task in tasks if task is not None]
 
 
 class ConnectionManager:
@@ -64,6 +84,7 @@ class ConnectionManager:
                 center_lat=game.center_lat,
                 center_lng=game.center_lng,
                 radius_m=game.radius_m,
+                players={gp.player_id for gp in game.players if gp.status == PlayerStatus.ACTIVE},
             )
             self._rooms[game.id] = room
         return room
@@ -73,7 +94,7 @@ class ConnectionManager:
         room.connections[player_id] = websocket
         if previous is not None:
             # A player reconnecting (new device, flaky network) replaces their old socket.
-            await self._close_quietly(previous)
+            await self._close_quietly(previous, CLOSE_REPLACED, "replaced by a newer connection")
 
     def disconnect(self, room: GameRoom, player_id: UUID, websocket: WebSocket) -> None:
         if room.connections.get(player_id) is websocket:
@@ -84,12 +105,54 @@ class ConnectionManager:
 
     def discard(self, game_id: UUID) -> None:
         room = self._rooms.pop(game_id, None)
-        if room is None:
-            return
-        if room.timer is not None:
-            room.timer.cancel()
-        for task in room.grace_timers.values():
-            task.cancel()
+        if room is not None:
+            self._cancel_tasks(room)
+
+    def close(self) -> None:
+        """Stop every room's timers. For server shutdown."""
+        for room in self._rooms.values():
+            self._cancel_tasks(room)
+        self._rooms.clear()
+
+    @staticmethod
+    def _cancel_tasks(room: GameRoom) -> None:
+        # A room is often discarded from inside one of its own tasks (the timer ending the
+        # game); that task finishes by itself.
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        for task in room.tasks():
+            if task is not current:
+                task.cancel()
+
+    async def remove_player(self, room: GameRoom, player_id: UUID) -> None:
+        """Forget a player who left or was removed, and close their connection."""
+        room.players.discard(player_id)
+        room.positions.pop(player_id, None)
+        room.last_update_at.pop(player_id, None)
+        room.last_seen.pop(player_id, None)
+        room.out_of_bounds.discard(player_id)
+        room.silent.discard(player_id)
+        room.silent_penalized.discard(player_id)
+        timer = room.grace_timers.pop(player_id, None)
+        if timer is not None:
+            timer.cancel()
+        websocket = room.connections.pop(player_id, None)
+        if websocket is not None:
+            await self._close_quietly(websocket, CLOSE_REMOVED, "no longer in this game")
+
+    def fresh_positions(self, room: GameRoom, max_age_s: float) -> dict[UUID, Position]:
+        """Positions recent enough for the rules to act on. A player whose phone has gone quiet
+        can't tag or be tagged where they were last seen. `max_age_s` of 0 means no limit."""
+        if max_age_s <= 0:
+            return room.positions
+        now = datetime.now(UTC)
+        return {
+            player_id: position
+            for player_id, position in room.positions.items()
+            if (now - position.recorded_at).total_seconds() <= max_age_s
+        }
 
     def allow_update(self, room: GameRoom, player_id: UUID, min_interval_s: float) -> bool:
         now = time.monotonic()
@@ -142,9 +205,9 @@ class ConnectionManager:
         ]
 
     @staticmethod
-    async def _close_quietly(websocket: WebSocket) -> None:
+    async def _close_quietly(websocket: WebSocket, code: int, reason: str) -> None:
         try:
-            await websocket.close(code=4000, reason="replaced by a newer connection")
+            await websocket.close(code=code, reason=reason)
         except Exception:
             logger.debug("old websocket already closed", exc_info=True)
 
