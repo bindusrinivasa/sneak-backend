@@ -20,9 +20,9 @@ def at(meters_east: float) -> Position:
     )
 
 
-def started(players: int) -> tuple[Zombie, UUID, list[UUID]]:
+def started(players: int, **settings: float) -> tuple[Zombie, UUID, list[UUID]]:
     """A game whose patient zero is the first player; returns (mode, zombie, survivors)."""
-    game = Zombie(uuid4(), AREA, {})
+    game = Zombie(uuid4(), AREA, {"tag_hold_s": 0, **settings})
     ids = [uuid4() for _ in range(players)]
     game.on_start(ids)
     game.patient_zero = ids[0]
@@ -85,7 +85,58 @@ def test_out_of_reach_does_nothing() -> None:
     game, zombie, (alice,) = started(2)
     positions: dict[UUID, Position] = {}
     move(game, positions, zombie, at(0))
-    assert move(game, positions, alice, at(10)) == []
+    assert move(game, positions, alice, at(12)) == []
+
+
+def test_infection_needs_contact_to_be_held() -> None:
+    game, zombie, (alice,) = started(2, tag_hold_s=1)
+    now = [100.0]
+    game.contact.clock = lambda: now[0]
+    positions: dict[UUID, Position] = {}
+    move(game, positions, zombie, at(0))
+    assert move(game, positions, alice, at(3)) == []
+    now[0] += 1
+    assert move(game, positions, zombie, at(1)) == ["player_infected"]
+
+
+def test_survivors_win_if_every_zombie_leaves() -> None:
+    game, zombie, (alice, bob) = started(3)
+    assert [e.kind for e in game.on_leave(zombie)] == ["player_left"]
+    result = game.check_win({})
+    assert result is not None and result["winner"] == SURVIVORS
+
+
+def test_survivor_who_leaves_is_not_a_survivor() -> None:
+    game, zombie, (alice, bob) = started(3)
+    game.on_leave(alice)
+    assert game.survivors() == [bob]
+    positions: dict[UUID, Position] = {}
+    move(game, positions, alice, at(0))
+    assert move(game, positions, zombie, at(1)) == []  # can't infect someone who left
+    game.on_leave(bob)
+    result = game.check_win({})
+    assert result is not None and result["winner"] == ZOMBIES
+
+
+def test_silent_survivor_is_infected() -> None:
+    game, zombie, (alice,) = started(2)
+    events = game.on_silent(alice)
+    assert [(e.kind, e.data["reason"]) for e in events] == [("player_infected", "silent")]
+    assert game.on_silent(zombie) == []
+
+
+def test_state_survives_a_restart() -> None:
+    game, zombie, (alice, bob) = started(3)
+    positions: dict[UUID, Position] = {}
+    move(game, positions, alice, at(0))
+    move(game, positions, zombie, at(1))
+    game.on_leave(bob)
+
+    restored = Zombie(uuid4(), AREA, {"tag_hold_s": 0})
+    restored.restore_state(game.export_state())
+    assert restored.snapshot() == game.snapshot()
+    assert restored.gone == {bob}
+    assert restored.check_win({}) == game.check_win({})
 
 
 def test_survivors_win_when_time_is_up() -> None:
@@ -97,7 +148,11 @@ def test_survivors_win_when_time_is_up() -> None:
 
 
 def test_settings_are_validated() -> None:
-    assert Zombie.validate_settings({}) == {"time_limit_s": 120, "tag_radius_m": 4}
+    assert Zombie.validate_settings({}) == {
+        "time_limit_s": 120,
+        "tag_radius_m": 8,
+        "tag_hold_s": 1,
+    }
     with pytest.raises(ValidationError):
         Zombie.validate_settings({"time_limit_s": 5})
     with pytest.raises(ValidationError):

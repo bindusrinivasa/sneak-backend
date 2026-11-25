@@ -21,17 +21,17 @@ class FakeClock:
         return self.now
 
 
-def at(meters_east: float) -> Position:
+def at(meters_east: float, accuracy: float | None = None) -> Position:
     # ~88 km per degree of longitude at San Francisco's latitude.
     return Position(
-        AREA.center_lat, AREA.center_lng + meters_east / 88_000, None, datetime.now(UTC)
+        AREA.center_lat, AREA.center_lng + meters_east / 88_000, accuracy, datetime.now(UTC)
     )
 
 
-def started(players: int) -> tuple[Tag, FakeClock, UUID, list[UUID]]:
+def started(players: int, **settings: float) -> tuple[Tag, FakeClock, UUID, list[UUID]]:
     """A game where the first player is it; returns (mode, clock, it, runners)."""
     clock = FakeClock()
-    game = Tag(uuid4(), AREA, {}, clock=clock)
+    game = Tag(uuid4(), AREA, {"tag_hold_s": 0, **settings}, clock=clock)
     ids = [uuid4() for _ in range(players)]
     game.on_start(ids)
     game.it = ids[0]
@@ -76,8 +76,87 @@ def test_out_of_reach_does_nothing() -> None:
     game, _, it, (alice,) = started(2)
     positions: dict[UUID, Position] = {}
     move(game, positions, it, at(0))
-    assert move(game, positions, alice, at(10)) == []
+    assert move(game, positions, alice, at(12)) == []
     assert game.it == it
+
+
+def test_poor_gps_stretches_reach_but_only_so_far() -> None:
+    game, _, it, (alice,) = started(2)
+    positions: dict[UUID, Position] = {}
+    move(game, positions, it, at(0, accuracy=10))
+    # 8 m radius + half of the combined 14 m uncertainty = 15 m of reach.
+    assert move(game, positions, alice, at(16, accuracy=10)) == []
+    assert move(game, positions, alice, at(14, accuracy=10)) == ["player_tagged"]
+
+    game, _, it, (alice,) = started(2)
+    positions = {}
+    move(game, positions, it, at(0, accuracy=45))
+    # However bad the signal, the allowance stops at 8 m.
+    assert move(game, positions, alice, at(17, accuracy=45)) == []
+
+
+def test_tag_needs_contact_to_be_held() -> None:
+    game, clock, it, (alice,) = started(2, tag_hold_s=1)
+    positions: dict[UUID, Position] = {}
+    move(game, positions, it, at(0))
+    assert move(game, positions, alice, at(3)) == []  # first reading in reach
+    clock.now += 0.5
+    assert move(game, positions, alice, at(40)) == []  # it was a GPS jump: contact broken
+    clock.now += 0.5
+    assert move(game, positions, alice, at(3)) == []  # starts over
+    clock.now += 1
+    assert move(game, positions, it, at(1)) == ["player_tagged"]
+    assert game.it == alice
+
+
+def test_it_leaving_passes_it_on() -> None:
+    game, clock, it, (alice, bob) = started(3)
+    clock.now += 7
+    events = game.on_leave(it)
+    assert [(e.kind, e.data["by"], e.data["reason"]) for e in events] == [
+        ("player_tagged", None, "it_left")
+    ]
+    assert game.it in (alice, bob)
+    assert game.snapshot()["time_as_it"][str(it)] == 7.0
+    # The player who left can't be tagged or made it again.
+    positions: dict[UUID, Position] = {}
+    move(game, positions, it, at(0))
+    assert move(game, positions, game.it, at(1)) == []
+    assert game.on_out_of_bounds(it) == []
+
+
+def test_runner_leaving_cannot_win() -> None:
+    game, clock, it, (alice, bob) = started(3)
+    assert [e.kind for e in game.on_leave(alice)] == ["player_left"]
+    clock.now += 10
+    result = game.on_time_up()
+    assert result is not None and result["winner"] == str(bob)
+
+
+def test_silent_runner_becomes_it() -> None:
+    game, _, it, (alice,) = started(2)
+    events = game.on_silent(alice)
+    assert [(e.kind, e.data["reason"]) for e in events] == [("player_tagged", "silent")]
+    assert game.it == alice
+    assert game.on_silent(alice) == []  # it going quiet changes nothing
+
+
+def test_state_survives_a_restart() -> None:
+    game, clock, it, (alice, bob) = started(3)
+    positions: dict[UUID, Position] = {}
+    move(game, positions, alice, at(0))
+    clock.now += 30
+    move(game, positions, it, at(2))  # it tags alice after 30 s
+    game.on_leave(bob)
+    saved = game.export_state()
+
+    restored = Tag(uuid4(), AREA, {"tag_hold_s": 0}, clock=clock)
+    restored.restore_state(saved)
+    clock.now += 4
+    assert restored.snapshot() == game.snapshot()
+    assert restored.it == alice
+    assert restored.snapshot()["no_tag_back"] == {str(it): 6.0}
+    assert restored.gone == {bob}
 
 
 def test_no_tag_backs_until_protection_runs_out() -> None:
@@ -120,7 +199,8 @@ def test_time_as_it_and_loser_at_the_buzzer() -> None:
 def test_settings_are_validated() -> None:
     assert Tag.validate_settings({}) == {
         "time_limit_s": 120,
-        "tag_radius_m": 4,
+        "tag_radius_m": 8,
+        "tag_hold_s": 1,
         "no_tag_back_s": 10,
     }
     with pytest.raises(ValidationError):

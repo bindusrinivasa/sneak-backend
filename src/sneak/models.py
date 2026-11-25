@@ -36,6 +36,7 @@ class GameStatus(enum.StrEnum):
 
 class PlayerStatus(enum.StrEnum):
     ACTIVE = "active"
+    # Left or was removed after the game started. Still listed, so the results stay complete.
     OUT = "out"
 
 
@@ -74,9 +75,16 @@ class Game(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The mode's `export_state()`, saved when the rules change something (a tag, a score), so a
+    # running game survives a server restart. Never written per location update.
+    mode_state: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # Ids of players the host removed; they can't join again.
+    kicked: Mapped[list[str]] = mapped_column(JSON, default=list)
 
     # Load explicitly via sneak.game.lifecycle.load_game; lazy loads don't work under asyncio.
-    players: Mapped[list["GamePlayer"]] = relationship(back_populates="game", lazy="raise")
+    players: Mapped[list["GamePlayer"]] = relationship(
+        back_populates="game", lazy="raise", order_by="GamePlayer.joined_at"
+    )
 
 
 class GamePlayer(Base):

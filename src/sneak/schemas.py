@@ -88,6 +88,10 @@ class GameJoin(BaseModel):
     join_code: str = Field(min_length=6, max_length=6)
 
 
+class GameKick(BaseModel):
+    player_id: UUID
+
+
 class GamePlayerOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -142,3 +146,5 @@ class LocationUpdate(BaseModel):
     lat: float = Field(ge=-90, le=90)
     lng: float = Field(ge=-180, le=180)
     accuracy: float | None = Field(default=None, ge=0)
+    # Set by the app when the phone says the reading came from a mock-location provider.
+    mocked: bool = False

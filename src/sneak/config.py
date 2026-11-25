@@ -10,6 +10,19 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-only-secret-change-me-in-production"  # HS256 needs >= 32 bytes
     jwt_ttl_hours: int = 24 * 30
     location_min_interval_s: float = 1.0
+    # Location readings less accurate than this (meters) are refused: too vague to play on.
+    max_location_accuracy_m: float = 50.0
+    # Fastest a player may move between two readings (m/s; 12 is a world-class sprint). Anything
+    # faster is a GPS jump or a faked location and is refused. 0 turns the check off.
+    max_speed_ms: float = 12.0
+    # A player who sends no usable location for `silent_after_s` is flagged to everyone, and
+    # gets the mode's penalty `silent_grace_s` later. 0 turns the check off.
+    silent_after_s: float = 15.0
+    silent_grace_s: float = 30.0
+    # A running game nobody has sent a location to for this long is ended.
+    abandoned_after_s: float = 900.0
+    # How often running games are checked for silent players.
+    watchdog_interval_s: float = 1.0
     # Browser origins allowed to call the REST API (e.g. the sneak-app test page).
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
