@@ -27,7 +27,10 @@ async def create_player(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
 ) -> PlayerWithToken:
-    """Create a guest player and return a token for it."""
+    """Create a guest player and return a token for it. For the test pages and the tests: real
+    players sign in with a phone number, so a production server doesn't offer this."""
+    if settings.environment == "production":
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
     player = Player(display_name=body.display_name)
     session.add(player)
     await session.commit()
