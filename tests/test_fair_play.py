@@ -14,7 +14,7 @@ from sneak.game.modes.base import Position
 from sneak.schemas import LocationUpdate
 from tests.conftest import PlayerHandle, new_game, new_player
 
-SETTINGS = Settings(jwt_secret="test-secret-that-is-at-least-32-bytes")
+SETTINGS = Settings(environment="development", jwt_secret="test-secret-that-is-at-least-32-bytes")
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 HERE = {"lat": 37.7885, "lng": -122.4070}
 

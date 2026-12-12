@@ -43,7 +43,12 @@ uvicorn sneak.main:app --reload   # creates sneak.db on first start
 
 Interactive API docs: http://localhost:8000/docs
 
-For the click-to-move test pages in `sneak-app`, add `--env-file test-pages.env`: it turns off
+`.env.example` sets `ENVIRONMENT=development`, which allows the built-in JWT secret and the
+development sign-in codes below. Without it the server assumes it is serving real players and
+refuses to start until `JWT_SECRET` is a real secret (32+ bytes) and the `TWILIO_*` values are set.
+
+For the click-to-move test pages in `sneak-app`, add `--env-file test-pages.env` (you still need
+`.env`): it turns off
 the speed and silent-player checks, which those pages can't satisfy.
 
 ### Phone sign-in codes
