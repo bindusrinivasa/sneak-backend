@@ -20,6 +20,7 @@ def make_client(tmp_path: Path) -> Iterator[Callable[..., TestClient]]:
 
     def factory(**overrides: Any) -> TestClient:
         settings = Settings(
+            environment="development",
             database_url=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}",
             jwt_secret="test-secret-that-is-at-least-32-bytes",
             # Tests move players instantly, so the speed check is off unless a test asks for it.

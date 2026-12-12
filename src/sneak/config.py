@@ -1,13 +1,20 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_JWT_SECRET = "dev-only-secret-change-me-in-production"
+MIN_JWT_SECRET_BYTES = 32  # HS256
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # "production" unless told otherwise, so a server set up without a `.env` refuses to start
+    # (see `production_problems`) instead of running with the shortcuts development allows.
+    environment: Literal["development", "production"] = "production"
     database_url: str = "sqlite+aiosqlite:///./sneak.db"
-    jwt_secret: str = "dev-only-secret-change-me-in-production"  # HS256 needs >= 32 bytes
+    jwt_secret: str = DEFAULT_JWT_SECRET
     jwt_ttl_hours: int = 24 * 30
     location_min_interval_s: float = 1.0
     # Location readings less accurate than this (meters) are refused: too vague to play on.
@@ -42,6 +49,26 @@ class Settings(BaseSettings):
         return bool(
             self.twilio_account_sid and self.twilio_auth_token and self.twilio_verify_service_sid
         )
+
+    def production_problems(self) -> list[str]:
+        """What makes these settings unsafe for real players. Empty in development."""
+        if self.environment != "production":
+            return []
+        problems = []
+        if self.jwt_secret == DEFAULT_JWT_SECRET:
+            problems.append("JWT_SECRET is the built-in default, so anyone could forge tokens")
+        elif len(self.jwt_secret.encode()) < MIN_JWT_SECRET_BYTES:
+            problems.append(f"JWT_SECRET is shorter than {MIN_JWT_SECRET_BYTES} bytes")
+        if not self.uses_twilio:
+            problems.append(
+                "the TWILIO_* settings are missing, so sign-in codes would be handed to "
+                "whoever asks instead of texted"
+            )
+        return problems
+
+
+class UnsafeSettingsError(RuntimeError):
+    pass
 
 
 @lru_cache

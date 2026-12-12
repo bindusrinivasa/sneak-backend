@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from sneak.api import games, health, modes, phone_sign_in, players
-from sneak.config import Settings, get_settings
+from sneak.config import Settings, UnsafeSettingsError, get_settings
 from sneak.db import make_engine, make_sessionmaker
 from sneak.game.lifecycle import GameContext, recover_running_games
 from sneak.models import Base
@@ -19,6 +19,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        problems = settings.production_problems()
+        if problems:
+            raise UnsafeSettingsError(
+                "Refusing to start: "
+                + "; ".join(problems)
+                + ". Fix these in .env, or set ENVIRONMENT=development for local work."
+            )
         engine = make_engine(settings.database_url)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
