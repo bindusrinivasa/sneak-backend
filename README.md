@@ -93,7 +93,7 @@ src/sneak/
 | GET | `/health` | Checks DB connectivity |
 | POST | `/auth/phone/start` | `{phone}` (E.164) → texts a 6-digit code. Rate limited per number and per IP. Returns `dev_code` only from the development verifier |
 | POST | `/auth/phone/verify` | `{phone, code}` → `{player, token, is_new}`. Signs in, or creates the account. Send a guest token as `Authorization` to keep that guest's player |
-| POST | `/players` | `{display_name}` → `{player, token}` (guest account) |
+| POST | `/players` | `{display_name}` → `{player, token}` (guest account). Development only; 404 in production |
 | GET | `/players/me` | Your account, including `phone` |
 | PATCH | `/players/me` | `{display_name?, username?}`; 409 if the username is taken or breaks the rules |
 | GET | `/players/usernames/{username}` | `{username, available, reason}` for the username field |
@@ -159,6 +159,16 @@ Subclass `GameMode` in `game/modes/`, override the hooks you need (`validate_set
 `snapshot`, and `export_state`/`restore_state` so it survives a restart), and register it in
 `game/registry.py`. Set `self.teams` in `on_start` to have teams saved on each player.
 `game/modes/capture_the_flag.py` is a complete example.
+
+## Running behind a proxy
+
+The limit on sign-in codes per network uses the caller's IP address. Behind a load balancer or
+reverse proxy every request arrives from the proxy, so tell uvicorn to trust its
+`X-Forwarded-For` header, or all players share one limit:
+
+```sh
+uvicorn sneak.main:app --host 0.0.0.0 --forwarded-allow-ips <proxy address>
+```
 
 ## Known limitations
 

@@ -51,6 +51,11 @@ def test_starts_in_production_when_configured(tmp_path: Path) -> None:
         assert client.get("/health").status_code == 200
 
 
+def test_production_has_no_guest_accounts(tmp_path: Path) -> None:
+    with TestClient(create_app(settings(tmp_path, jwt_secret=SECRET, **TWILIO))) as client:
+        assert client.post("/players", json={"display_name": "guest"}).status_code == 404
+
+
 def test_development_allows_the_shortcuts(tmp_path: Path) -> None:
     with TestClient(create_app(settings(tmp_path, environment="development"))) as client:
         started = client.post("/auth/phone/start", json={"phone": "+14155550123"})
